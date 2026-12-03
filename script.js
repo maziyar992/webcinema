@@ -196,16 +196,17 @@ async function joinRoomMembership(id, name) {
   const roomRef = db.ref(`rooms/${id}`);
   const user = auth.currentUser;
   const result = await roomRef.transaction(room => {
-    if (!room) return;
+    if (room === null) return room; // بار اول null می‌دهد؛ باید null برگردانیم تا Firebase با داده‌ی واقعی دوباره تلاش کند
     room.members = room.members || {};
     const existing = room.members[user.uid];
     const online = Object.values(room.members).filter(m => m && m.online !== false).length;
-    if (!existing && online >= MAX_MEMBERS) return;
+    if (!existing && online >= MAX_MEMBERS) return; // ظرفیت پر
     room.members[user.uid] = { name, ready: existing ? Boolean(existing.ready) : false, online: true, joinedAt: existing?.joinedAt || Date.now() };
     return room;
   }, undefined, false);
-  if (!result.committed) throw new Error("ظرفیت اتاق تکمیل شده یا اتاق دیگر وجود ندارد.");
+  if (!result.committed || !result.snapshot.exists()) throw new Error("ظرفیت اتاق تکمیل شده یا اتاق دیگر وجود ندارد.");
   return roomRef;
+}
 }
 async function enterRoom(id, name) {
   if (currentRoomRef && roomListener) currentRoomRef.off("value", roomListener);
