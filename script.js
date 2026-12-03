@@ -1,8 +1,8 @@
 /* FRAME — frontend + Firebase Realtime Database */
 const firebaseConfig = {
-  apiKey: "AIzaSyDVEUfqRC2Gq0EM10RoUWkYeYs2M39ferE",
+  apiKey: "AIzaSyDVEUfqRCG2q0EM10RoUWkYeYs2M39ferE",
   authDomain: "watch-togetherprivate.firebaseapp.com",
-  databaseURL: "https://watch-togetherprivate-default-rtdb.europe-west1.firebasedatabase.app",
+  databaseURL: "https://watch-togetherprivate-default-rtdb.europe-west1.firebasedatabase.app",  // ← این را از Firebase کامل کپی کن
   projectId: "watch-togetherprivate",
   storageBucket: "watch-togetherprivate.firebasestorage.app",
   messagingSenderId: "9261139288",
