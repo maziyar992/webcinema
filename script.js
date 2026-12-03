@@ -17,7 +17,7 @@ const $ = (id) => document.getElementById(id);
 const pages = [...document.querySelectorAll("[data-page]")];
 const navLinks = [...document.querySelectorAll("[data-route]")];
 function navigate(route) {
-  const valid = ["home", "watch", "movies", "series"];
+  const valid = ["home", "watch", "movies", "series", "help"];
   if (!valid.includes(route)) route = "home";
   pages.forEach(page => page.classList.toggle("active", page.dataset.page === route));
   navLinks.forEach(link => link.classList.toggle("active", link.dataset.route === route));
@@ -58,7 +58,7 @@ function posterMarkup(item, compact = false) {
     ? `<img class="poster-art" src="${proxyUrl}" data-fallback="${directUrl}" alt="پوستر ${title}" loading="lazy" decoding="async" onerror="if(this.dataset.fallback){const fallback=this.dataset.fallback;this.dataset.fallback='';this.src=fallback;}else{this.classList.add('poster-art-failed');this.remove();}">`
     : "";
 
-  return `<div class="${posterClass}">${image}<span class="poster-title">${title}</span>${compact ? "" : `<span class="poster-rank">#${rank}</span>`}</div>`;
+  return `<div class="${posterClass}">${image}${compact ? "" : `<span class="poster-rank">#${rank}</span>`}</div>`;
 }
 function renderHomeGrid(items, targetId) {
   const target = $(targetId);
@@ -181,6 +181,13 @@ function renderMembers(data) {
   $("roomCount").textContent = `${members.length} / ${MAX_MEMBERS} نفر`;
   $("memberList").innerHTML = members.map(([uid, member]) => `
     <div class="member-item"><div class="member-left"><span class="avatar">${escapeHTML((member.name || "؟").slice(0,1))}</span><div><div class="member-name">${escapeHTML(member.name || "مهمان")}${uid === data.owner ? " · میزبان" : ""}</div><div class="member-role">${uid === auth.currentUser.uid ? "شما" : "عضو اتاق"}</div></div></div><span class="ready-state ${member.ready ? "ready" : ""}">${member.ready ? "آماده ✓" : "در انتظار"}</span></div>`).join("") || `<div class="empty-state">هنوز کسی در اتاق نیست.</div>`;
+  const isHost = data.owner === auth.currentUser.uid;
+  $("lobbyHostTools").classList.toggle("hidden", !isHost);
+  $("closeLobbyRoomBtn").classList.toggle("hidden", !isHost);
+  $("playerHostTools").classList.toggle("hidden", !isHost);
+  $("closePlayerRoomBtn").classList.toggle("hidden", !isHost);
+  $("lobbyVideoUrl").value = data.videoUrl || "";
+  $("playerVideoUrl").value = data.videoUrl || "";
   const isReady = data.members?.[auth.currentUser.uid]?.ready === true;
   $("readyBtn").textContent = isReady ? "لغو آمادگی" : "آماده‌ام ✓";
   $("readyBtn").classList.toggle("button-primary", isReady);
@@ -215,24 +222,150 @@ async function enterRoom(id, name) {
   disconnectRef = currentRoomRef.child(`members/${auth.currentUser.uid}`);
   await disconnectRef.onDisconnect().update({ online: false, ready: false });
   $("roomCodeDisplay").textContent = id;
-  const invite = new URL(location.href); invite.hash = "watch"; invite.searchParams.set("room", id);
   $("copyInviteBtn").onclick = async () => {
-    try { await navigator.clipboard.writeText(invite.toString()); setFormStatus("roomStatus", "لینک دعوت کپی شد.", true); }
-    catch { setFormStatus("roomStatus", invite.toString(), true); }
+    try { await navigator.clipboard.writeText(id); setFormStatus("roomStatus", "کد اتاق کپی شد.", true); }
+    catch { setFormStatus("roomStatus", `کد اتاق: ${id}`, true); }
   };
   roomListener = snapshot => {
     const data = snapshot.val();
     if (!data) { setFormStatus("roomStatus", "این اتاق دیگر در دسترس نیست."); restoreWatchForm(); return; }
     renderMembers(data);
+    renderChat(data.messages || {});
+    if (data.owner !== auth.currentUser.uid && data.members?.[data.owner]?.online === false) {
+      transferHostOrScheduleCleanup().catch(console.warn);
+    }
+    if (activeMembers(data.members).length === 0) scheduleEmptyRoomCleanup();
+    if (data.closed === true) { setFormStatus("roomStatus", "میزبان اتاق را بست."); cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); return; }
     if (data.state === "playing") {
       showPlayer();
       applyRemoteVideoState(data);
     } else showRoom();
   };
   currentRoomRef.on("value", roomListener);
+  attachChatListener();
   showRoom();
   navigate("watch");
 }
+
+// ---------- Room ownership, leaving, cleanup and chat ----------
+let chatListener = null;
+let emptyRoomTimer = null;
+let lastSeekWrite = 0;
+function activeMembers(members) {
+  return Object.entries(members || {}).filter(([, m]) => m && m.online !== false)
+    .sort((a,b) => (Number(a[1].joinedAt)||0) - (Number(b[1].joinedAt)||0));
+}
+async function transferHostOrScheduleCleanup() {
+  if (!currentRoomRef || !auth?.currentUser) return;
+  await currentRoomRef.transaction(room => {
+    if (!room) return room;
+    const active = activeMembers(room.members);
+    if (!active.length) {
+      room.emptySince = Date.now();
+      return room;
+    }
+    room.emptySince = null;
+    if (room.owner === auth.currentUser.uid || !room.members?.[room.owner] || room.members[room.owner].online === false) {
+      room.owner = active[0][0];
+    }
+    return room;
+  });
+  scheduleEmptyRoomCleanup();
+}
+function scheduleEmptyRoomCleanup() {
+  if (emptyRoomTimer) clearTimeout(emptyRoomTimer);
+  const ref = currentRoomRef;
+  if (!ref) return;
+  emptyRoomTimer = setTimeout(async () => {
+    try {
+      await ref.transaction(room => {
+        if (!room) return room;
+        const active = activeMembers(room.members);
+        if (!active.length && room.emptySince && Date.now() - Number(room.emptySince) >= 59000) return null;
+        return room;
+      });
+    } catch (e) { console.warn("Room cleanup deferred:", e); }
+  }, 60000);
+}
+function cleanupLocalRoom() {
+  if (emptyRoomTimer) clearTimeout(emptyRoomTimer);
+  emptyRoomTimer = null;
+  if (currentRoomRef && roomListener) currentRoomRef.off("value", roomListener);
+  if (currentRoomRef && chatListener) currentRoomRef.child("messages").off("value", chatListener);
+  currentRoomRef = null; currentRoomId = null; roomListener = null; chatListener = null;
+  currentVideoUrl = ""; remoteState = null;
+  video.pause(); video.removeAttribute("src"); video.load();
+  $("chatMessages").innerHTML = "";
+}
+async function leaveRoom() {
+  if (!currentRoomRef || !auth?.currentUser) { cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); return; }
+  const ref = currentRoomRef;
+  const uid = auth.currentUser.uid;
+  try {
+    await ref.child(`members/${uid}`).update({ online: false, ready: false, leftAt: Date.now() });
+    await transferHostOrScheduleCleanup();
+    const latest = await ref.once("value");
+    const roomData = latest.val();
+    if (roomData && activeMembers(roomData.members).length === 0) {
+      const emptySince = Number(roomData.emptySince) || Date.now();
+      setTimeout(async () => {
+        try {
+          await ref.transaction(room => {
+            if (!room) return room;
+            return activeMembers(room.members).length === 0 && Date.now() - emptySince >= 59000 ? null : room;
+          });
+        } catch (e) { console.warn("Room cleanup deferred:", e); }
+      }, 60000);
+    }
+  } catch (e) { console.warn("Leaving room:", e); }
+  cleanupLocalRoom(); restoreWatchForm(); navigate("watch");
+}
+async function closeRoom() {
+  if (!currentRoomRef || !auth?.currentUser) return;
+  const snap = await currentRoomRef.once("value");
+  if (snap.val()?.owner !== auth.currentUser.uid) return;
+  if (!confirm("مطمئنی می‌خواهی اتاق را ببندی؟ همه اعضا به صفحه اصلی برمی‌گردند.")) return;
+  const ref = currentRoomRef;
+  await ref.update({ closed: true, state: "closed", closedAt: Date.now() });
+  setTimeout(() => ref.remove().catch(console.warn), 2500);
+  cleanupLocalRoom(); restoreWatchForm(); navigate("home");
+}
+async function updateVideoUrl(inputId) {
+  if (!currentRoomRef) return;
+  const snap = await currentRoomRef.once("value");
+  const room = snap.val();
+  if (room?.owner !== auth.currentUser.uid) { alert("فقط میزبان می‌تواند لینک ویدیو را تغییر دهد."); return; }
+  const parsed = safeUrl($(inputId).value.trim());
+  if (!parsed) { alert("یک لینک معتبر با http یا https وارد کن."); return; }
+  await currentRoomRef.update({ videoUrl: parsed.href, currentTime: 0, isPlaying: false });
+  setText("playerStatus", "لینک ویدیو تغییر کرد.");
+}
+function renderChat(messages) {
+  const box = $("chatMessages");
+  const rows = Object.entries(messages || {}).sort((a,b) => (Number(a[1]?.createdAt)||0) - (Number(b[1]?.createdAt)||0)).slice(-30);
+  box.innerHTML = rows.map(([,m]) => `<div class="chat-message"><b>${escapeHTML(m.name || "مهمان")}</b><span>${escapeHTML(m.text || "")}</span></div>`).join("");
+  box.scrollTop = box.scrollHeight;
+}
+async function sendChatMessage(event) {
+  event.preventDefault();
+  const text = $("chatInput").value.trim();
+  if (!text || !currentRoomRef) return;
+  const snap = await currentRoomRef.once("value");
+  if (!snap.exists() || snap.val()?.closed) return;
+  const messagesRef = currentRoomRef.child("messages");
+  await messagesRef.push({ uid: auth.currentUser.uid, name: currentUserName, text: text.slice(0,300), createdAt: firebase.database.ServerValue.TIMESTAMP });
+  const all = await messagesRef.orderByChild("createdAt").once("value");
+  const entries = [];
+  all.forEach(child => entries.push(child.key));
+  if (entries.length > 30) await Promise.all(entries.slice(0, entries.length - 30).map(key => messagesRef.child(key).remove()));
+  $("chatInput").value = "";
+}
+function attachChatListener() {
+  if (!currentRoomRef) return;
+  chatListener = snap => renderChat(snap.val() || {});
+  currentRoomRef.child("messages").on("value", chatListener);
+}
+
 async function createRoom() {
   if (!auth?.currentUser) { setFormStatus("createStatus", "اتصال به Firebase هنوز آماده نیست."); return; }
   const name = cleanName($("creatorName").value);
@@ -329,7 +462,25 @@ async function publishPlayback(isPlaying) {
 }
 video.addEventListener("play", () => publishPlayback(true));
 video.addEventListener("pause", () => publishPlayback(false));
-video.addEventListener("seeked", () => publishPlayback(!video.paused));
+video.addEventListener("seeked", () => { if (!isApplyingRemote) publishPlayback(!video.paused); });
+$("seekBar").addEventListener("input", () => {
+  if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+  const target = (Number($("seekBar").value) / 1000) * video.duration;
+  video.currentTime = target;
+  const now = Date.now();
+  if (now - lastSeekWrite > 180) { lastSeekWrite = now; publishPlayback(!video.paused); }
+});
+$("volumeBar").addEventListener("input", () => { video.volume = Number($("volumeBar").value); });
+video.volume = 1;
+function fmtTime(value) {
+  if (!Number.isFinite(value)) return "00:00";
+  const sec = Math.max(0, Math.floor(value));
+  return `${String(Math.floor(sec/60)).padStart(2,"0")}:${String(sec%60).padStart(2,"0")}`;
+}
+video.addEventListener("timeupdate", () => {
+  if (Number.isFinite(video.duration) && video.duration > 0) $("seekBar").value = String(Math.round(video.currentTime / video.duration * 1000));
+  $("videoTime").textContent = `${fmtTime(video.currentTime)} / ${fmtTime(video.duration)}`;
+});
 video.addEventListener("timeupdate", () => {
   if (!currentRoomRef || isApplyingRemote || video.paused) return;
   const now = Date.now();
@@ -344,6 +495,16 @@ $("fullscreenBtn").addEventListener("click", async () => {
   catch { setText("playerStatus", "تمام‌صفحه در این مرورگر در دسترس نیست."); }
 });
 $("backToLobbyBtn").addEventListener("click", showLobby);
+$("leaveLobbyBtn").addEventListener("click", leaveRoom);
+$("leavePlayerBtn").addEventListener("click", leaveRoom);
+$("closeLobbyRoomBtn").addEventListener("click", closeRoom);
+$("closePlayerRoomBtn").addEventListener("click", closeRoom);
+$("saveLobbyVideoBtn").addEventListener("click", () => updateVideoUrl("lobbyVideoUrl").catch(e => setFormStatus("roomStatus", e.message || "تغییر لینک ناموفق بود.")));
+$("savePlayerVideoBtn").addEventListener("click", () => updateVideoUrl("playerVideoUrl").catch(e => setText("playerStatus", e.message || "تغییر لینک ناموفق بود.")));
+$("chatForm").addEventListener("submit", sendChatMessage);
+document.addEventListener("fullscreenchange", () => {
+  $("videoShell").classList.toggle("is-fullscreen", Boolean(document.fullscreenElement));
+});
 $("createRoomBtn").addEventListener("click", createRoom);
 $("joinRoomBtn").addEventListener("click", joinRoom);
 $("readyBtn").addEventListener("click", () => toggleReady().catch(() => setFormStatus("roomStatus", "تغییر وضعیت آمادگی انجام نشد.")));
@@ -372,7 +533,9 @@ async function initFirebase() {
   }
 }
 window.addEventListener("beforeunload", () => {
-  if (currentRoomRef && auth?.currentUser) currentRoomRef.child(`members/${auth.currentUser.uid}`).update({ online: false, ready: false }).catch(() => {});
+  if (currentRoomRef && auth?.currentUser) {
+    currentRoomRef.child(`members/${auth.currentUser.uid}`).update({ online: false, ready: false, leftAt: Date.now() }).catch(() => {});
+  }
 });
 
 loadIMDbLists();

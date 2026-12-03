@@ -19,6 +19,8 @@
       <a href="#watch" data-route="watch" class="nav-link">تماشای گروهی</a>
       <a href="#movies" data-route="movies" class="nav-link">۲۵۰ فیلم برتر</a>
       <a href="#series" data-route="series" class="nav-link">۲۵۰ سریال برتر</a>
+      <a href="https://dls6.aparatchi-dlcenter.top/DonyayeSerial/10_thous.html" target="_blank" rel="noopener noreferrer" class="nav-link search-external">جستجو فیلم و سریال</a>
+      <a href="#help" data-route="help" class="nav-link">راهنما</a>
     </nav>
     <a class="header-cta" href="#watch">شروع تماشا <span>↗</span></a>
     <button class="mobile-menu" id="mobileMenu" aria-label="باز کردن منو">☰</button>
@@ -64,25 +66,60 @@
 
       <section class="panel room-panel hidden" id="roomPanel">
         <div class="room-topline"><div><div class="eyebrow">ROOM LOBBY</div><h2>اتاق تماشای شما</h2></div><span class="room-count" id="roomCount">۱ / ۱۰ نفر</span></div>
-        <div class="invite-box"><div><small>کد دعوت اتاق</small><strong id="roomCodeDisplay">------</strong></div><button class="button button-ghost" id="copyInviteBtn">کپی لینک دعوت</button></div>
-        <div class="room-content"><div><h3>اعضای اتاق</h3><div id="memberList" class="member-list"></div></div><div class="room-side"><div class="movie-selected"><span class="mini-poster">▶</span><div><small>ویدئوی انتخاب‌شده</small><strong id="selectedVideoName">هنوز لینکی ثبت نشده</strong></div></div><div class="room-actions"><button class="button button-secondary button-wide" id="readyBtn">آماده‌ام ✓</button><button class="button button-primary button-wide" id="startRoomBtn" disabled>شروع تماشا <span>↗</span></button></div><p class="field-hint" id="lobbyHint">برای شروع، حداقل دو نفر باید آماده باشند.</p></div></div>
+        <div class="invite-box"><div><small>کد دعوت اتاق</small><strong id="roomCodeDisplay">------</strong></div><button class="button button-ghost" id="copyInviteBtn">کپی کد</button></div>
+        <div class="room-content"><div><h3>اعضای اتاق</h3><div id="memberList" class="member-list"></div></div><div class="room-side">
+          <div class="movie-selected"><span class="mini-poster">▶</span><div><small>ویدئوی انتخاب‌شده</small><strong id="selectedVideoName">هنوز لینکی ثبت نشده</strong></div></div>
+          <div id="lobbyHostTools" class="host-tools hidden"><label for="lobbyVideoUrl">تغییر لینک ویدیو (مخصوص میزبان)</label><input id="lobbyVideoUrl" class="field" type="url" dir="ltr" placeholder="لینک مستقیم ویدیو"><button class="button button-ghost button-wide" id="saveLobbyVideoBtn">ذخیره لینک جدید</button></div>
+          <div class="room-actions"><button class="button button-secondary button-wide" id="readyBtn">آماده‌ام ✓</button><button class="button button-primary button-wide" id="startRoomBtn" disabled>شروع تماشا <span>↗</span></button>
+          <button class="button button-danger button-wide hidden" id="closeLobbyRoomBtn">بستن اتاق و بازگشت به صفحه اصلی</button>
+          <button class="button button-ghost button-wide" id="leaveLobbyBtn">خروج از اتاق</button></div>
+          <p class="field-hint" id="lobbyHint">برای شروع، حداقل دو نفر باید آماده باشند.</p></div></div>
         <div class="form-status" id="roomStatus" role="status"></div>
       </section>
 
       <section class="panel player-panel hidden" id="playerPanel">
-        <div class="player-heading"><div><div class="eyebrow">NOW WATCHING</div><h2>اتاق تماشا</h2></div><button class="button button-ghost" id="backToLobbyBtn">بازگشت به لابی</button></div>
-        <div class="video-shell"><video id="videoPlayer" playsinline preload="metadata"></video><div class="video-empty" id="videoEmpty"><span class="empty-play">▶</span><strong>ویدئو آماده پخش است</strong><small>اگر پخش خودکار انجام نشد، دکمه Play را بزن.</small></div></div>
-        <div class="player-controls"><button class="control-button" id="back10Btn" title="۱۰ ثانیه عقب">↶ ۱۰</button><button class="control-button control-main" id="playPauseBtn">▶ / ❚❚</button><button class="control-button" id="forward10Btn" title="۱۰ ثانیه جلو">۱۰ ↷</button><button class="control-button" id="fullscreenBtn">⛶ تمام‌صفحه</button></div>
-        <p class="player-status" id="playerStatus" role="status">پخش و توقف بین اعضای اتاق هماهنگ می‌شود.</p>
+        <div class="player-heading"><div><div class="eyebrow">NOW WATCHING</div><h2>اتاق تماشا</h2></div><div class="player-heading-actions"><button class="button button-ghost" id="backToLobbyBtn">بازگشت به لابی</button></div></div>
+        <div class="video-shell" id="videoShell">
+          <video id="videoPlayer" playsinline preload="metadata"></video>
+          <div class="video-empty" id="videoEmpty"><span class="empty-play">▶</span><strong>ویدئو آماده پخش است</strong><small>اگر پخش خودکار انجام نشد، دکمه Play را بزن.</small></div>
+          <div class="custom-video-controls" id="customVideoControls">
+            <input id="seekBar" class="seek-bar" type="range" min="0" max="1000" value="0" aria-label="نوار پیشرفت مشترک">
+            <div class="custom-control-row">
+              <button class="control-button control-main" id="playPauseBtn">▶</button>
+              <button class="control-button" id="back10Btn">↶ ۱۰</button><button class="control-button" id="forward10Btn">۱۰ ↷</button>
+              <span class="video-time" id="videoTime">00:00 / 00:00</span>
+              <label class="volume-control">🔊 <input id="volumeBar" type="range" min="0" max="1" step="0.01" value="1" aria-label="صدای شخصی"></label>
+              <button class="control-button" id="fullscreenBtn">⛶</button>
+            </div>
+          </div>
+        </div>
+        <div class="player-lower">
+          <div class="player-side-tools host-tools hidden" id="playerHostTools"><label for="playerVideoUrl">تغییر لینک ویدیو (مخصوص میزبان)</label><input id="playerVideoUrl" class="field" type="url" dir="ltr" placeholder="لینک مستقیم ویدیو"><button class="button button-ghost" id="savePlayerVideoBtn">ذخیره لینک جدید</button></div>
+          <div class="player-side-tools"><button class="button button-danger hidden" id="closePlayerRoomBtn">بستن اتاق و بازگشت به صفحه اصلی</button><button class="button button-ghost" id="leavePlayerBtn">خروج از اتاق</button></div>
+          <section class="chat-panel"><h3>گفت‌وگوی اتاق</h3><div id="chatMessages" class="chat-messages" aria-live="polite"></div><form id="chatForm" class="chat-form"><input id="chatInput" class="field" maxlength="300" placeholder="پیامت را بنویس…"><button class="button button-primary" type="submit">ارسال</button></form></section>
+        </div>
+        <p class="player-status" id="playerStatus" role="status">پخش و توقف و جابه‌جایی زمان بین اعضا هماهنگ می‌شود.</p>
       </section>
     </section>
 
     <section class="page" id="page-movies" data-page="movies"><div class="page-intro"><div class="eyebrow">RANKED BY IMDb</div><h1>۲۵۰ فیلم برتر</h1><p>فهرست رتبه‌بندی‌شده فیلم‌ها بر اساس نمودار IMDb.</p></div><div class="list-toolbar"><input id="movieSearch" class="field search-field" placeholder="جست‌وجوی نام فیلم…"><select id="movieSort" class="field sort-field"><option value="rank">مرتب‌سازی بر اساس رتبه</option><option value="rating">بالاترین امتیاز</option><option value="year">سال انتشار</option><option value="title">نام فیلم</option></select></div><div class="list-meta" id="movieMeta">در حال دریافت اطلاعات…</div><div class="rank-grid" id="movieRankGrid"><div class="loading-state">در حال بارگذاری…</div></div></section>
 
+    <section class="page" id="page-help" data-page="help">
+      <div class="page-intro"><div class="eyebrow">HOW IT WORKS</div><h1>راهنمای استفاده</h1><p>برای شروع تماشای گروهی، مراحل زیر را دنبال کن.</p></div>
+      <div class="help-grid">
+        <article class="panel help-card"><h2>۱. ساخت اتاق</h2><p>از بخش «تماشای گروهی» نام نمایشی و لینک مستقیم ویدیوی موردنظر را وارد کن و روی «ساخت اتاق» بزن. کد اتاق را برای دوستانت بفرست.</p></article>
+        <article class="panel help-card"><h2>۲. ورود به اتاق</h2><p>دوستانت با وارد کردن نام نمایشی و کد دعوت وارد اتاق می‌شوند. هر نفر باید دکمه «آماده‌ام» را بزند. میزبان پس از آماده شدن حداقل دو نفر می‌تواند پخش را شروع کند.</p></article>
+        <article class="panel help-card"><h2>۳. فرمت‌های ویدیو</h2><p>MP4 و WebM معمولاً پشتیبانی می‌شوند. فایل MKV ممکن است به‌دلیل ظرف یا کدک ویدیو در مرورگر پخش نشود؛ در این صورت از MP4 یا WebM سازگار استفاده کن.</p></article>
+        <article class="panel help-card"><h2>۴. پیدا کردن لینک مستقیم</h2><p>می‌توانی از سایت‌هایی مثل دنیای سریال، گودمووی یا هر سایتی که لینک مستقیم پخش/دانلود ارائه می‌کند استفاده کنی. باید آدرس مستقیم فایل ویدیو را کپی کنی؛ آدرس صفحه معرفی فیلم معمولاً لینک مستقیم نیست.</p></article>
+        <article class="panel help-card"><h2>۵. کپی کردن لینک ویدیو</h2><p>در صفحه پخش سایت منبع، روی گزینه دانلود یا دریافت لینک راست‌کلیک کن و «Copy link address / کپی نشانی پیوند» را بزن. اگر سایت چند کیفیت دارد، لینک کیفیت دلخواه را انتخاب کن. سپس آن را در قسمت لینک ویدیو قرار بده.</p></article>
+        <article class="panel help-card"><h2>۶. کنترل‌های پخش</h2><p>پخش، توقف و جابه‌جایی نوار زمان برای همه هماهنگ است؛ اما میزان صدا برای هر نفر جداگانه تنظیم می‌شود. در حالت تمام‌صفحه، چت مخفی می‌شود.</p></article>
+      </div>
+    </section>
+
     <section class="page" id="page-series" data-page="series"><div class="page-intro"><div class="eyebrow">RANKED BY IMDb</div><h1>۲۵۰ سریال برتر</h1><p>فهرست رتبه‌بندی‌شده سریال‌ها بر اساس نمودار IMDb.</p></div><div class="list-toolbar"><input id="seriesSearch" class="field search-field" placeholder="جست‌وجوی نام سریال…"><select id="seriesSort" class="field sort-field"><option value="rank">مرتب‌سازی بر اساس رتبه</option><option value="rating">بالاترین امتیاز</option><option value="year">سال انتشار</option><option value="title">نام سریال</option></select></div><div class="list-meta" id="seriesMeta">در حال دریافت اطلاعات…</div><div class="rank-grid" id="seriesRankGrid"><div class="loading-state">در حال بارگذاری…</div></div></section>
   </main>
 
-  <footer class="site-footer"><span class="powered">Powered by <b>Maziyar</b></span></footer>
+  <footer class="site-footer"><span class="powered">Powered by <b>Maziyar</b></span><a class="repo-link" href="https://github.com/maziyar992/webcinema" target="_blank" rel="noopener noreferrer">مشاهده مخزن پروژه در GitHub ↗</a></footer>
 
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
