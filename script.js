@@ -242,7 +242,7 @@ function cleanupLocalRoom() {
   currentRoomId = null; roomData = null; roomMessages = []; remoteState = null; lastShownState = null;
   currentVideoUrl = ""; reconnectTries = 0; myLastPublished = null; myLastPublishedAt = 0; remoteStateAt = 0;
   if (syncRetryTimer) { clearTimeout(syncRetryTimer); syncRetryTimer = null; }
-  pendingRemote.seek = null; pendingRemote.playUntil = 0; pendingRemote.pauseUntil = 0; seekDragging = false; playGateNeeded = false;
+  pendingRemote.seek = null; pendingRemote.playUntil = 0; pendingRemote.pauseUntil = 0; seekDragging = false;
   video.pause(); video.removeAttribute("src"); video.load();
   $("chatMessages").innerHTML = "";
 }
@@ -408,7 +408,7 @@ async function joinRoom() {
   catch (error) { setFormStatus("joinStatus", error.message || "ورود به اتاق ناموفق بود."); }
   finally { $("joinRoomBtn").disabled = false; }
 }
-async function toggleReady() {
+function toggleReady() {
   const mine = roomData?.members?.[myUid];
   if (!mine) return;
   sendWS({ t: "ready", ready: !mine.ready });
@@ -419,14 +419,9 @@ function startRoom() {
   if (!roomData.videoUrl) { setFormStatus("roomStatus", "ابتدا لینک ویدئو را ثبت کن."); return; }
   sendWS({ t: "start" });
 }
-// Autoplay-blocked gate must survive the async "canplay" event: while the
-// video is still blocked the browser keeps delivering data events that used to
-// hide the gate, leaving the member with a paused video and no obvious button.
-let playGateNeeded = false;
 function showPlayGate() {
   // Autoplay was blocked by the browser (very common on mobile / after tab sleep).
   // Give the member ONE obvious click to join playback instead of a tiny hint text.
-  playGateNeeded = true;
   $("videoEmpty").classList.remove("hidden");
   $("videoEmpty").innerHTML = `<span class="empty-play">▶</span><strong>برای شروع پخش همگام، اینجا کلیک کن</strong><small>مرورگر پخش خودکار را موقتاً مسدود کرده؛ با همین یک کلیک وصل می‌شوی.</small>`;
 }
@@ -438,12 +433,6 @@ function scheduleSyncRetry(ms = 500) {
     // The retry must never override a NEWER local user action: a sender does not
     // receive its own playback echo, so its remote anchor stays older than its intent.
     if (myLastPublishedAt > remoteStateAt) return;
-    // One-shot CONVERGENCE, not a live room authority: the anchor freezes at the
-    // moment it was published (no periodic time broadcasts by design), so
-    // re-applying it forever would rewind members every time natural playback
-    // drifts past the tolerance — the seek "goes to 52:31 then snaps back to
-    // 52:28" oscillation. Retry only while the anchor is fresh.
-    if (Date.now() - remoteStateAt > 4000) return;
     syncVideo(remoteState);
   }, ms);
 }
@@ -472,18 +461,7 @@ function applyRemoteVideoState(data) {
 // echoes and are NOT re-published to the room (the old ping-pong bug).
 function syncVideo(data) {
   remoteState = data;
-  const anchor = Number(data.currentTime) || 0;
-  // The anchor is a snapshot taken when the sender published it; while the room
-  // keeps playing, the expected position keeps moving. Extrapolate the target
-  // by the anchor's age so a delayed apply (slow loading, retry convergence)
-  // never rewinds a member who has been watching normally for a few seconds.
-  let target = anchor;
-  if (data.isPlaying && remoteStateAt) {
-    target = anchor + (Date.now() - remoteStateAt) / 1000;
-    if (Number.isFinite(video.duration) && video.duration > 0 && target > video.duration - 0.3) {
-      target = Math.max(anchor, video.duration - 0.3);
-    }
-  }
+  const target = Number(data.currentTime) || 0;
   if (!seekDragging && Math.abs(video.currentTime - target) > 1.2) {
     pendingRemote.seek = target;
     pendingRemote.seekAt = Date.now();
@@ -499,10 +477,10 @@ function syncVideo(data) {
   scheduleSyncRetry(500);
 }
 video.addEventListener("loadedmetadata", () => {
-  if (!playGateNeeded) $("videoEmpty").classList.add("hidden");
+  $("videoEmpty").classList.add("hidden");
   if (remoteState) syncVideo(remoteState);
 });
-video.addEventListener("canplay", () => { if (!playGateNeeded) $("videoEmpty").classList.add("hidden"); });
+video.addEventListener("canplay", () => $("videoEmpty").classList.add("hidden"));
 video.addEventListener("error", () => {
   if (!currentVideoUrl) return;
   const isMkv = fileKind(currentVideoUrl) === ".mkv";
@@ -543,7 +521,6 @@ video.addEventListener("seeked", () => {
 // always satisfies the autoplay policy) without re-broadcasting noise.
 $("videoEmpty").addEventListener("click", () => {
   if (!currentVideoUrl) return;
-  playGateNeeded = false;
   $("videoEmpty").classList.add("hidden");
   video.play().catch(() => {});
 });
