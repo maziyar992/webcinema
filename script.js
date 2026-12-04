@@ -1,13 +1,6 @@
-/* FRAME — frontend + Firebase Realtime Database */
-const firebaseConfig = {
-  apiKey: "AIzaSyDVEUfqRCG2q0EM10RoUWkYeYs2M39ferE",
-  authDomain: "watch-togetherprivate.firebaseapp.com",
-  databaseURL: "https://watch-togetherprivate-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "watch-togetherprivate",
-  storageBucket: "watch-togetherprivate.firebasestorage.app",
-  messagingSenderId: "9261139288",
-  appId: "1:9261139288:web:685d85e0984b20952f912d"
-};
+/* FRAME — frontend + Cloudflare Worker (CFW) realtime rooms */
+// Address of your Cloudflare Worker (shown after "wrangler deploy"). No slash at the end.
+const CFW_URL = "https://watch-cinema-cfw.foranythingfake99.workers.dev";
 
 const TOP_API = "https://imdb-top250.mmdju.workers.dev";
 const MAX_MEMBERS = 10;
@@ -123,18 +116,39 @@ $("seriesSearch").addEventListener("input", () => renderRankList("series"));
 $("movieSort").addEventListener("change", () => renderRankList("movie"));
 $("seriesSort").addEventListener("change", () => renderRankList("series"));
 
-// ---------- Firebase and group watch ----------
-let auth = null;
-let db = null;
-let currentRoomRef = null;
+// ---------- CFW and group watch ----------
+let ws = null;
+let cfwReady = false;
+let myUid = "";
+let myToken = "";
+let roomData = null;
+let roomMessages = [];
 let currentRoomId = null;
 let currentUserName = "";
 let currentVideoUrl = "";
 let isApplyingRemote = false;
 let remoteState = null;
-let lastTimeWrite = 0;
-let disconnectRef = null;
-let roomListener = null;
+let lastShownState = null;
+let pingTimer = null;
+let reconnectTimer = null;
+let reconnectTries = 0;
+let intentionalClose = false;
+let lastSeekWrite = 0;
+
+function randomHex(bytes) {
+  const arr = new Uint8Array(bytes); crypto.getRandomValues(arr);
+  return [...arr].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function loadIdentity() {
+  try {
+    myUid = localStorage.getItem("wc_uid") || ""; myToken = localStorage.getItem("wc_token") || "";
+  } catch {}
+  if (!/^[a-f0-9]{16}$/.test(myUid) || myToken.length < 32) {
+    myUid = randomHex(8); myToken = randomHex(24);
+    try { localStorage.setItem("wc_uid", myUid); localStorage.setItem("wc_token", myToken); } catch {}
+  }
+}
+loadIdentity();
 
 const video = $("videoPlayer");
 const supportedExtensions = [".mp4", ".webm", ".mkv"];
@@ -180,194 +194,167 @@ function renderMembers(data) {
   const members = Object.entries(data.members || {}).filter(([,m]) => m && m.online !== false);
   $("roomCount").textContent = `${members.length} / ${MAX_MEMBERS} نفر`;
   $("memberList").innerHTML = members.map(([uid, member]) => `
-    <div class="member-item"><div class="member-left"><span class="avatar">${escapeHTML((member.name || "؟").slice(0,1))}</span><div><div class="member-name">${escapeHTML(member.name || "مهمان")}${uid === data.owner ? " · میزبان" : ""}</div><div class="member-role">${uid === auth.currentUser.uid ? "شما" : "عضو اتاق"}</div></div></div><span class="ready-state ${member.ready ? "ready" : ""}">${member.ready ? "آماده ✓" : "در انتظار"}</span></div>`).join("") || `<div class="empty-state">هنوز کسی در اتاق نیست.</div>`;
-  const isHost = data.owner === auth.currentUser.uid;
+    <div class="member-item"><div class="member-left"><span class="avatar">${escapeHTML((member.name || "؟").slice(0,1))}</span><div><div class="member-name">${escapeHTML(member.name || "مهمان")}${uid === data.owner ? " · میزبان" : ""}</div><div class="member-role">${uid === myUid ? "شما" : "عضو اتاق"}</div></div></div><span class="ready-state ${member.ready ? "ready" : ""}">${member.ready ? "آماده ✓" : "در انتظار"}</span></div>`).join("") || `<div class="empty-state">هنوز کسی در اتاق نیست.</div>`;
+  const isHost = data.owner === myUid;
   $("lobbyHostTools").classList.toggle("hidden", !isHost);
   $("closeLobbyRoomBtn").classList.toggle("hidden", !isHost);
   $("playerHostTools").classList.toggle("hidden", !isHost);
   $("closePlayerRoomBtn").classList.toggle("hidden", !isHost);
   $("lobbyVideoUrl").value = data.videoUrl || "";
   $("playerVideoUrl").value = data.videoUrl || "";
-  const isReady = data.members?.[auth.currentUser.uid]?.ready === true;
+  const isReady = data.members?.[myUid]?.ready === true;
   $("readyBtn").textContent = isReady ? "لغو آمادگی" : "آماده‌ام ✓";
   $("readyBtn").classList.toggle("button-primary", isReady);
   $("readyBtn").classList.toggle("button-secondary", !isReady);
-  const canStart = data.owner === auth.currentUser.uid && readyCount(data.members) >= 2 && Boolean(data.videoUrl);
+  const canStart = data.owner === myUid && readyCount(data.members) >= 2 && Boolean(data.videoUrl);
   $("startRoomBtn").disabled = !canStart;
-  setText("lobbyHint", data.owner === auth.currentUser.uid
+  setText("lobbyHint", data.owner === myUid
     ? (readyCount(data.members) < 2 ? "برای شروع، حداقل دو نفر باید آماده باشند." : "همه‌چیز آماده است؛ می‌توانی پخش را شروع کنی.")
     : "منتظر میزبان بمان تا پخش را شروع کند.");
   setText("selectedVideoName", data.videoUrl ? (decodeURIComponent(new URL(data.videoUrl).pathname.split("/").pop() || "ویدئوی انتخاب‌شده")) : "هنوز لینکی ثبت نشده");
 }
-async function joinRoomMembership(id, name) {
-  const roomRef = db.ref(`rooms/${id}`);
-  const user = auth.currentUser;
-  const result = await roomRef.transaction(room => {
-    if (room === null) return room; // first pass may be null; return null so Firebase retries with real server data
-    room.members = room.members || {};
-    const existing = room.members[user.uid];
-    const online = Object.values(room.members).filter(m => m && m.online !== false).length;
-    if (!existing && online >= MAX_MEMBERS) return; // room full: abort
-    room.members[user.uid] = { name, ready: existing ? Boolean(existing.ready) : false, online: true, joinedAt: existing?.joinedAt || Date.now() };
-    return room;
-  }, undefined, false);
-  if (!result.committed || !result.snapshot.exists()) throw new Error("ظرفیت اتاق تکمیل شده یا اتاق دیگر وجود ندارد.");
-  return roomRef;
+function activeMembers(members) {
+  return Object.entries(members || {}).filter(([, m]) => m && m.online !== false)
+    .sort((a,b) => (Number(a[1].joinedAt)||0) - (Number(b[1].joinedAt)||0));
 }
-async function enterRoom(id, name) {
-  if (currentRoomRef && roomListener) currentRoomRef.off("value", roomListener);
-  currentRoomId = id;
-  currentUserName = name;
-  currentRoomRef = await joinRoomMembership(id, name);
-  disconnectRef = currentRoomRef.child(`members/${auth.currentUser.uid}`);
-  await disconnectRef.onDisconnect().update({ online: false, ready: false });
+function wsUrl(id) { return CFW_URL.replace(/^http/i, "ws") + "/ws/" + encodeURIComponent(id); }
+function sendWS(obj) { if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(obj)); return true; } return false; }
+function stopTimers() {
+  if (pingTimer) clearInterval(pingTimer); pingTimer = null;
+  if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = null;
+}
+function closeSocket() {
+  intentionalClose = true; stopTimers();
+  if (ws) { try { ws.close(1000); } catch {} }
+  ws = null;
+}
+function cleanupLocalRoom() {
+  closeSocket();
+  currentRoomId = null; roomData = null; roomMessages = []; remoteState = null; lastShownState = null;
+  currentVideoUrl = ""; reconnectTries = 0;
+  video.pause(); video.removeAttribute("src"); video.load();
+  $("chatMessages").innerHTML = "";
+}
+// Opens a WebSocket to the room and resolves when the server confirms the join.
+function connectRoom(id, mode, name, videoUrl) {
+  return new Promise((resolve, reject) => {
+    if (CFW_URL.includes("YOUR-SUBDOMAIN")) { reject(new Error("آدرس CFW هنوز در script.js تنظیم نشده است.")); return; }
+    closeSocket(); intentionalClose = false;
+    let settled = false;
+    let socket;
+    try { socket = new WebSocket(wsUrl(id)); } catch { reject(new Error("اتصال به CFW برقرار نشد.")); return; }
+    ws = socket;
+    const timeout = setTimeout(() => { if (!settled) { settled = true; try { socket.close(); } catch {} reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); } }, 12000);
+    socket.onopen = () => {
+      socket.send(JSON.stringify({ t: mode, uid: myUid, token: myToken, name, videoUrl }));
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send("ping"); }, 25000);
+    };
+    socket.onmessage = (event) => {
+      if (event.data === "pong") return;
+      let msg; try { msg = JSON.parse(event.data); } catch { return; }
+      if (!settled && msg.t === "joined") { settled = true; clearTimeout(timeout); resolve(msg); return; }
+      if (!settled && msg.t === "error") { settled = true; clearTimeout(timeout); intentionalClose = true; try { socket.close(); } catch {} reject(Object.assign(new Error(msg.message || "ورود به اتاق ناموفق بود."), { code: msg.code })); return; }
+      if (settled) handleServerMessage(msg);
+    };
+    socket.onerror = () => {};
+    socket.onclose = () => {
+      if (!settled) { settled = true; clearTimeout(timeout); reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); return; }
+      if (socket !== ws || intentionalClose) return;
+      scheduleReconnect();
+    };
+  });
+}
+function scheduleReconnect() {
+  if (!currentRoomId || reconnectTimer) return;
+  if (reconnectTries >= 6) { setFormStatus("roomStatus", "اتصال با CFW قطع شد. صفحه را رفرش کن."); setText("playerStatus", "اتصال با CFW قطع شد."); return; }
+  reconnectTries++;
+  setFormStatus("roomStatus", "اتصال قطع شد؛ در حال اتصال مجدد…");
+  setText("playerStatus", "اتصال قطع شد؛ در حال اتصال مجدد…");
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    try {
+      const joined = await connectRoom(currentRoomId, "join", currentUserName);
+      reconnectTries = 0;
+      roomMessages = joined.messages || [];
+      renderChat(roomMessages);
+      onRoomState(joined.room, null);
+      setFormStatus("roomStatus", "دوباره متصل شدی.", true);
+    } catch (e) {
+      if (e.code === "not_found") { setFormStatus("roomStatus", "این اتاق دیگر در دسترس نیست."); cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); }
+      else scheduleReconnect();
+    }
+  }, Math.min(1000 * reconnectTries, 5000));
+}
+function handleServerMessage(msg) {
+  if (msg.t === "state") onRoomState(msg.room, msg);
+  else if (msg.t === "chat") { roomMessages.push(msg.msg); roomMessages = roomMessages.slice(-30); renderChat(roomMessages); }
+  else if (msg.t === "closed") {
+    const wasHost = roomData?.owner === myUid;
+    cleanupLocalRoom(); restoreWatchForm();
+    if (!wasHost) { setFormStatus("roomStatus", "میزبان اتاق را بست."); navigate("watch"); }
+  }
+  else if (msg.t === "error") { setFormStatus("roomStatus", msg.message || "خطا"); setText("playerStatus", msg.message || "خطا"); }
+}
+function onRoomState(room, meta) {
+  roomData = room;
+  renderMembers(room);
+  const stateChanged = lastShownState !== room.state;
+  if (stateChanged) {
+    lastShownState = room.state;
+    if (room.state === "playing") showPlayer(); else showRoom();
+  }
+  if (room.state === "playing") {
+    const mine = meta && meta.kind === "playback" && meta.by === myUid;
+    if (!mine) applyRemoteVideoState(room);
+  }
+}
+function enterRoomUI(id, name, joined) {
+  currentRoomId = id; currentUserName = name; reconnectTries = 0;
+  roomMessages = joined.messages || [];
   $("roomCodeDisplay").textContent = id;
   $("copyInviteBtn").onclick = async () => {
     try { await navigator.clipboard.writeText(id); setFormStatus("roomStatus", "کد اتاق کپی شد.", true); }
     catch { setFormStatus("roomStatus", `کد اتاق: ${id}`, true); }
   };
-  roomListener = snapshot => {
-    const data = snapshot.val();
-    if (!data) { setFormStatus("roomStatus", "این اتاق دیگر در دسترس نیست."); restoreWatchForm(); return; }
-    renderMembers(data);
-    renderChat(data.messages || {});
-    if (data.owner !== auth.currentUser.uid && data.members?.[data.owner]?.online === false) {
-      transferHostOrScheduleCleanup().catch(console.warn);
-    }
-    if (activeMembers(data.members).length === 0) scheduleEmptyRoomCleanup();
-    if (data.closed === true) { setFormStatus("roomStatus", "میزبان اتاق را بست."); cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); return; }
-    if (data.state === "playing") {
-      showPlayer();
-      applyRemoteVideoState(data);
-    } else showRoom();
-  };
-  currentRoomRef.on("value", roomListener);
-  attachChatListener();
-  showRoom();
+  renderChat(roomMessages);
+  lastShownState = null;
+  onRoomState(joined.room, null);
   navigate("watch");
 }
-
-// ---------- Room ownership, leaving, cleanup and chat ----------
-let chatListener = null;
-let emptyRoomTimer = null;
-let lastSeekWrite = 0;
-function activeMembers(members) {
-  return Object.entries(members || {}).filter(([, m]) => m && m.online !== false)
-    .sort((a,b) => (Number(a[1].joinedAt)||0) - (Number(b[1].joinedAt)||0));
-}
-async function transferHostOrScheduleCleanup() {
-  if (!currentRoomRef || !auth?.currentUser) return;
-  await currentRoomRef.transaction(room => {
-    if (!room) return room;
-    const active = activeMembers(room.members);
-    if (!active.length) {
-      room.emptySince = Date.now();
-      return room;
-    }
-    room.emptySince = null;
-    if (room.owner === auth.currentUser.uid || !room.members?.[room.owner] || room.members[room.owner].online === false) {
-      room.owner = active[0][0];
-    }
-    return room;
-  });
-  scheduleEmptyRoomCleanup();
-}
-function scheduleEmptyRoomCleanup() {
-  if (emptyRoomTimer) clearTimeout(emptyRoomTimer);
-  const ref = currentRoomRef;
-  if (!ref) return;
-  emptyRoomTimer = setTimeout(async () => {
-    try {
-      await ref.transaction(room => {
-        if (!room) return room;
-        const active = activeMembers(room.members);
-        if (!active.length && room.emptySince && Date.now() - Number(room.emptySince) >= 59000) return null;
-        return room;
-      });
-    } catch (e) { console.warn("Room cleanup deferred:", e); }
-  }, 60000);
-}
-function cleanupLocalRoom() {
-  if (emptyRoomTimer) clearTimeout(emptyRoomTimer);
-  emptyRoomTimer = null;
-  if (currentRoomRef && roomListener) currentRoomRef.off("value", roomListener);
-  if (currentRoomRef && chatListener) currentRoomRef.child("messages").off("value", chatListener);
-  currentRoomRef = null; currentRoomId = null; roomListener = null; chatListener = null;
-  currentVideoUrl = ""; remoteState = null;
-  video.pause(); video.removeAttribute("src"); video.load();
-  $("chatMessages").innerHTML = "";
-}
 async function leaveRoom() {
-  if (!currentRoomRef || !auth?.currentUser) { cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); return; }
-  const ref = currentRoomRef;
-  const uid = auth.currentUser.uid;
-  try {
-    await ref.child(`members/${uid}`).update({ online: false, ready: false, leftAt: Date.now() });
-    await transferHostOrScheduleCleanup();
-    const latest = await ref.once("value");
-    const roomData = latest.val();
-    if (roomData && activeMembers(roomData.members).length === 0) {
-      const emptySince = Number(roomData.emptySince) || Date.now();
-      setTimeout(async () => {
-        try {
-          await ref.transaction(room => {
-            if (!room) return room;
-            return activeMembers(room.members).length === 0 && Date.now() - emptySince >= 59000 ? null : room;
-          });
-        } catch (e) { console.warn("Room cleanup deferred:", e); }
-      }, 60000);
-    }
-  } catch (e) { console.warn("Leaving room:", e); }
+  sendWS({ t: "leave" });
   cleanupLocalRoom(); restoreWatchForm(); navigate("watch");
 }
 async function closeRoom() {
-  if (!currentRoomRef || !auth?.currentUser) return;
-  const snap = await currentRoomRef.once("value");
-  if (snap.val()?.owner !== auth.currentUser.uid) return;
+  if (!roomData || roomData.owner !== myUid) return;
   if (!confirm("مطمئنی می‌خواهی اتاق را ببندی؟ همه اعضا به صفحه اصلی برمی‌گردند.")) return;
-  const ref = currentRoomRef;
-  await ref.update({ closed: true, state: "closed", closedAt: Date.now() });
-  setTimeout(() => ref.remove().catch(console.warn), 2500);
+  sendWS({ t: "close" });
   cleanupLocalRoom(); restoreWatchForm(); navigate("home");
 }
 async function updateVideoUrl(inputId) {
-  if (!currentRoomRef) return;
-  const snap = await currentRoomRef.once("value");
-  const room = snap.val();
-  if (room?.owner !== auth.currentUser.uid) { alert("فقط میزبان می‌تواند لینک ویدیو را تغییر دهد."); return; }
+  if (!roomData) return;
+  if (roomData.owner !== myUid) { alert("فقط میزبان می‌تواند لینک ویدیو را تغییر دهد."); return; }
   const parsed = safeUrl($(inputId).value.trim());
   if (!parsed) { alert("یک لینک معتبر با http یا https وارد کن."); return; }
-  await currentRoomRef.update({ videoUrl: parsed.href, currentTime: 0, isPlaying: false });
+  currentVideoUrl = "";
+  sendWS({ t: "setVideo", url: parsed.href });
   setText("playerStatus", "لینک ویدیو تغییر کرد.");
 }
 function renderChat(messages) {
   const box = $("chatMessages");
-  const rows = Object.entries(messages || {}).sort((a,b) => (Number(a[1]?.createdAt)||0) - (Number(b[1]?.createdAt)||0)).slice(-30);
-  box.innerHTML = rows.map(([,m]) => `<div class="chat-message"><b>${escapeHTML(m.name || "مهمان")}</b><span>${escapeHTML(m.text || "")}</span></div>`).join("");
+  const rows = (messages || []).slice(-30);
+  box.innerHTML = rows.map(m => `<div class="chat-message"><b>${escapeHTML(m.name || "مهمان")}</b><span>${escapeHTML(m.text || "")}</span></div>`).join("");
   box.scrollTop = box.scrollHeight;
 }
 async function sendChatMessage(event) {
   event.preventDefault();
   const text = $("chatInput").value.trim();
-  if (!text || !currentRoomRef) return;
-  const snap = await currentRoomRef.once("value");
-  if (!snap.exists() || snap.val()?.closed) return;
-  const messagesRef = currentRoomRef.child("messages");
-  await messagesRef.push({ uid: auth.currentUser.uid, name: currentUserName, text: text.slice(0,300), createdAt: firebase.database.ServerValue.TIMESTAMP });
-  const all = await messagesRef.orderByChild("createdAt").once("value");
-  const entries = [];
-  all.forEach(child => entries.push(child.key));
-  if (entries.length > 30) await Promise.all(entries.slice(0, entries.length - 30).map(key => messagesRef.child(key).remove()));
-  $("chatInput").value = "";
+  if (!text || !roomData) return;
+  if (sendWS({ t: "chat", text: text.slice(0, 300) })) $("chatInput").value = "";
+  else setText("playerStatus", "اتصال با CFW برقرار نیست.");
 }
-function attachChatListener() {
-  if (!currentRoomRef) return;
-  chatListener = snap => renderChat(snap.val() || {});
-  currentRoomRef.child("messages").on("value", chatListener);
-}
-
 async function createRoom() {
-  if (!auth?.currentUser) { setFormStatus("createStatus", "اتصال به Firebase هنوز آماده نیست."); return; }
   const name = cleanName($("creatorName").value);
   const rawUrl = $("creatorVideoUrl").value.trim();
   const parsed = safeUrl(rawUrl);
@@ -376,44 +363,37 @@ async function createRoom() {
   if (!parsed) { setFormStatus("createStatus", "لینک باید با http یا https شروع شود."); return; }
   $("createRoomBtn").disabled = true;
   try {
-    let id = makeRoomId();
-    let ref = db.ref(`rooms/${id}`);
-    for (let tries = 0; tries < 5; tries++) {
-      const snap = await ref.once("value");
-      if (!snap.exists()) break;
-      id = makeRoomId(); ref = db.ref(`rooms/${id}`);
+    let joined = null, id = "";
+    for (let tries = 0; tries < 6 && !joined; tries++) {
+      id = makeRoomId();
+      try { joined = await connectRoom(id, "create", name, parsed.href); }
+      catch (e) { if (e.code !== "exists") throw e; }
     }
-    await ref.set({ owner: auth.currentUser.uid, videoUrl: parsed.href, state: "lobby", isPlaying: false, currentTime: 0, createdAt: Date.now(), members: { [auth.currentUser.uid]: { name, ready: false, online: true, joinedAt: Date.now() } } });
-    await enterRoom(id, name);
+    if (!joined) throw new Error("ساخت اتاق ناموفق بود. دوباره امتحان کن.");
+    enterRoomUI(id, name, joined);
   } catch (error) { setFormStatus("createStatus", error.message || "ساخت اتاق ناموفق بود."); }
   finally { $("createRoomBtn").disabled = false; }
 }
 async function joinRoom() {
-  if (!auth?.currentUser) { setFormStatus("joinStatus", "اتصال به Firebase هنوز آماده نیست."); return; }
   const name = cleanName($("joinName").value);
   const id = $("joinCode").value.trim().toUpperCase();
   if (!name) { setFormStatus("joinStatus", "لطفاً نام نمایشی را وارد کن."); return; }
-  if (!id) { setFormStatus("joinStatus", "کد اتاق را وارد کن."); return; }
+  if (!/^[A-Z0-9]{6}$/.test(id)) { setFormStatus("joinStatus", "کد اتاق باید ۶ حرف یا عدد باشد."); return; }
   $("joinRoomBtn").disabled = true;
-  try { await enterRoom(id, name); }
+  try { const joined = await connectRoom(id, "join", name); enterRoomUI(id, name, joined); }
   catch (error) { setFormStatus("joinStatus", error.message || "ورود به اتاق ناموفق بود."); }
   finally { $("joinRoomBtn").disabled = false; }
 }
-async function toggleReady() {
-  if (!currentRoomRef) return;
-  const ref = currentRoomRef.child(`members/${auth.currentUser.uid}`);
-  await ref.transaction(member => member ? { ...member, ready: !member.ready } : member);
+function toggleReady() {
+  const mine = roomData?.members?.[myUid];
+  if (!mine) return;
+  sendWS({ t: "ready", ready: !mine.ready });
 }
-async function startRoom() {
-  if (!currentRoomRef) return;
-  try {
-    const snap = await currentRoomRef.once("value");
-    const data = snap.val();
-    if (data.owner !== auth.currentUser.uid) return;
-    if (readyCount(data.members) < 2) { setFormStatus("roomStatus", "حداقل دو نفر باید آماده باشند."); return; }
-    if (!data.videoUrl) { setFormStatus("roomStatus", "ابتدا لینک ویدئو را ثبت کن."); return; }
-    await currentRoomRef.update({ state: "playing", isPlaying: false, currentTime: 0 });
-  } catch (error) { setFormStatus("roomStatus", "شروع اتاق ناموفق بود."); }
+function startRoom() {
+  if (!roomData || roomData.owner !== myUid) return;
+  if (readyCount(roomData.members) < 2) { setFormStatus("roomStatus", "حداقل دو نفر باید آماده باشند."); return; }
+  if (!roomData.videoUrl) { setFormStatus("roomStatus", "ابتدا لینک ویدئو را ثبت کن."); return; }
+  sendWS({ t: "start" });
 }
 function applyRemoteVideoState(data) {
   remoteState = data;
@@ -455,10 +435,9 @@ video.addEventListener("error", () => {
   $("videoEmpty").innerHTML = `<span class="empty-play">!</span><strong>${isMkv ? "این فایل MKV توسط مرورگر شما پشتیبانی نمی‌شود." : "ویدئو بارگذاری نشد."}</strong><small>لطفاً از فرمت MP4 یا WebM سازگار استفاده کنید یا لینک را بررسی کن.</small>`;
   setText("playerStatus", "ممکن است لینک مستقیم نباشد یا کدک ویدئو با مرورگر سازگار نباشد.");
 });
-async function publishPlayback(isPlaying) {
-  if (!currentRoomRef || isApplyingRemote) return;
-  try { await currentRoomRef.update({ isPlaying, currentTime: video.currentTime }); }
-  catch { setText("playerStatus", "ارسال وضعیت پخش به اتاق ناموفق بود."); }
+function publishPlayback(isPlaying) {
+  if (!roomData || isApplyingRemote) return;
+  if (!sendWS({ t: "playback", isPlaying, currentTime: video.currentTime })) setText("playerStatus", "ارسال وضعیت پخش به اتاق ناموفق بود.");
 }
 video.addEventListener("play", () => publishPlayback(true));
 video.addEventListener("pause", () => publishPlayback(false));
@@ -480,11 +459,6 @@ function fmtTime(value) {
 video.addEventListener("timeupdate", () => {
   if (Number.isFinite(video.duration) && video.duration > 0) $("seekBar").value = String(Math.round(video.currentTime / video.duration * 1000));
   $("videoTime").textContent = `${fmtTime(video.currentTime)} / ${fmtTime(video.duration)}`;
-});
-video.addEventListener("timeupdate", () => {
-  if (!currentRoomRef || isApplyingRemote || video.paused) return;
-  const now = Date.now();
-  if (now - lastTimeWrite > 3000) { lastTimeWrite = now; currentRoomRef.update({ currentTime: video.currentTime, isPlaying: true }).catch(() => {}); }
 });
 $("back10Btn").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 10); });
 $("forward10Btn").addEventListener("click", () => { video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10); });
@@ -511,33 +485,29 @@ $("readyBtn").addEventListener("click", () => toggleReady().catch(() => setFormS
 $("startRoomBtn").addEventListener("click", startRoom);
 
 // ---------- Startup ----------
-async function initFirebase() {
+async function initCFW() {
+  const params = new URLSearchParams(location.search);
+  const inviteRoom = params.get("room");
+  if (inviteRoom) {
+    navigate("watch");
+    $("joinCode").value = inviteRoom.toUpperCase();
+    setFormStatus("joinStatus", "نام نمایشی را وارد کن و وارد اتاق شو.", true);
+  }
   try {
-    if (!window.firebase) throw new Error("کتابخانه Firebase بارگذاری نشد.");
-    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
-    auth = firebase.auth(); db = firebase.database();
-    await auth.signInAnonymously();
-    const params = new URLSearchParams(location.search);
-    const inviteRoom = params.get("room");
-    if (inviteRoom) {
-      navigate("watch");
-      $("joinCode").value = inviteRoom;
-      setFormStatus("joinStatus", "نام نمایشی را وارد کن و وارد اتاق شو.", true);
-    } else {
-      setFormStatus("createStatus", "اتصال به Firebase برقرار شد.", true);
-    }
+    if (CFW_URL.includes("YOUR-SUBDOMAIN")) throw new Error("CFW URL not configured");
+    const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
+    const res = await fetch(CFW_URL + "/health", { signal: ctrl.signal, cache: "no-store" });
+    clearTimeout(t);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    cfwReady = true;
+    if (!inviteRoom) setFormStatus("createStatus", "اتصال به CFW برقرار شد.", true);
   } catch (error) {
-    console.error("Firebase initialization error:", error);
-    setFormStatus("createStatus", "اتصال به Firebase برقرار نشد. اینترنت و تنظیمات Firebase را بررسی کن.");
-    setFormStatus("joinStatus", "اتصال به Firebase برقرار نشد.");
+    console.error("CFW initialization error:", error);
+    setFormStatus("createStatus", "اتصال به CFW برقرار نشد. اینترنت و تنظیمات CFW را بررسی کن.");
+    setFormStatus("joinStatus", "اتصال به CFW برقرار نشد.");
   }
 }
-window.addEventListener("beforeunload", () => {
-  if (currentRoomRef && auth?.currentUser) {
-    currentRoomRef.child(`members/${auth.currentUser.uid}`).update({ online: false, ready: false, leftAt: Date.now() }).catch(() => {});
-  }
-});
 
 loadIMDbLists();
-initFirebase();
+initCFW();
 navigate(location.hash.slice(1) || "home");
