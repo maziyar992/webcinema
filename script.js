@@ -1,6 +1,6 @@
 /* FRAME — frontend + Cloudflare Worker (CFW) realtime rooms */
 // Address of your Cloudflare Worker (shown after "wrangler deploy"). No slash at the end.
-const CFW_URL = "https://watch-cinema-cfw.foranythingfake99.workers.dev";
+const CFW_URL = "const CFW_URL = "https://watch-cinema-cfw.foranythingfake99.workers.dev";";
 
 const TOP_API = "https://imdb-top250.mmdju.workers.dev";
 const MAX_MEMBERS = 10;
@@ -126,13 +126,7 @@ let roomMessages = [];
 let currentRoomId = null;
 let currentUserName = "";
 let currentVideoUrl = "";
-let seekDragging = false;       // user is dragging the shared seek bar right now
-let syncRetryTimer = null;      // converge-again timer for dropped/interrupted remote states
-let lastPongAt = Date.now();    // WebSocket liveness watchdog (pong deadline)
-let myLastPublished = null;      // { isPlaying, currentTime } last state WE published
-let myLastPublishedAt = 0;       // when WE last published (user intent supersedes stale room anchor)
-let remoteStateAt = 0;           // when the newest remote playback state arrived
-const pendingRemote = { seek: null, seekAt: 0, playUntil: 0, pauseUntil: 0 }; // remote-intent markers (echo cancellation)
+let isApplyingRemote = false;
 let remoteState = null;
 let lastShownState = null;
 let pingTimer = null;
@@ -146,15 +140,12 @@ function randomHex(bytes) {
   return [...arr].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 function loadIdentity() {
-  // Identity is per-TAB (sessionStorage), not per-browser (localStorage).
-  // Two tabs of one browser must act as two separate members, otherwise the
-  // server counts them as one person (same uid) and group sync breaks.
   try {
-    myUid = sessionStorage.getItem("wc_uid") || ""; myToken = sessionStorage.getItem("wc_token") || "";
+    myUid = localStorage.getItem("wc_uid") || ""; myToken = localStorage.getItem("wc_token") || "";
   } catch {}
   if (!/^[a-f0-9]{16}$/.test(myUid) || myToken.length < 32) {
     myUid = randomHex(8); myToken = randomHex(24);
-    try { sessionStorage.setItem("wc_uid", myUid); sessionStorage.setItem("wc_token", myToken); } catch {}
+    try { localStorage.setItem("wc_uid", myUid); localStorage.setItem("wc_token", myToken); } catch {}
   }
 }
 loadIdentity();
@@ -240,9 +231,7 @@ function closeSocket() {
 function cleanupLocalRoom() {
   closeSocket();
   currentRoomId = null; roomData = null; roomMessages = []; remoteState = null; lastShownState = null;
-  currentVideoUrl = ""; reconnectTries = 0; myLastPublished = null; myLastPublishedAt = 0; remoteStateAt = 0;
-  if (syncRetryTimer) { clearTimeout(syncRetryTimer); syncRetryTimer = null; }
-  pendingRemote.seek = null; pendingRemote.playUntil = 0; pendingRemote.pauseUntil = 0; seekDragging = false;
+  currentVideoUrl = ""; reconnectTries = 0;
   video.pause(); video.removeAttribute("src"); video.load();
   $("chatMessages").innerHTML = "";
 }
@@ -258,18 +247,11 @@ function connectRoom(id, mode, name, videoUrl) {
     const timeout = setTimeout(() => { if (!settled) { settled = true; try { socket.close(); } catch {} reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); } }, 12000);
     socket.onopen = () => {
       socket.send(JSON.stringify({ t: mode, uid: myUid, token: myToken, name, videoUrl }));
-      lastPongAt = Date.now();
       if (pingTimer) clearInterval(pingTimer);
-      pingTimer = setInterval(() => {
-        if (socket.readyState === WebSocket.OPEN) socket.send("ping");
-        // Liveness watchdog: if the server has not answered the last ~3 pings,
-        // the socket is a zombie (common after mobile network switches) — force close
-        // so scheduleReconnect() builds a fresh, working connection.
-        if (Date.now() - lastPongAt > 70000) { try { socket.close(); } catch {} }
-      }, 25000);
+      pingTimer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send("ping"); }, 25000);
     };
     socket.onmessage = (event) => {
-      if (event.data === "pong") { lastPongAt = Date.now(); return; }
+      if (event.data === "pong") return;
       let msg; try { msg = JSON.parse(event.data); } catch { return; }
       if (!settled && msg.t === "joined") { settled = true; clearTimeout(timeout); resolve(msg); return; }
       if (!settled && msg.t === "error") { settled = true; clearTimeout(timeout); intentionalClose = true; try { socket.close(); } catch {} reject(Object.assign(new Error(msg.message || "ورود به اتاق ناموفق بود."), { code: msg.code })); return; }
@@ -324,13 +306,7 @@ function onRoomState(room, meta) {
   }
   if (room.state === "playing") {
     const mine = meta && meta.kind === "playback" && meta.by === myUid;
-    // Roster-only updates (join/leave/ready) repeat OUR OWN last published playback
-    // anchor; re-applying it would yank an actively-watching member backwards.
-    const rosterOnly = meta && meta.kind !== "playback" && myLastPublished &&
-      room.isPlaying === myLastPublished.isPlaying &&
-      Math.abs((Number(room.currentTime) || 0) - myLastPublished.currentTime) < 1.2;
-    if (!mine && !rosterOnly) applyRemoteVideoState(room);
-    else if (rosterOnly) remoteState = room; // keep anchor fresh without applying
+    if (!mine) applyRemoteVideoState(room);
   }
 }
 function enterRoomUI(id, name, joined) {
@@ -419,26 +395,8 @@ function startRoom() {
   if (!roomData.videoUrl) { setFormStatus("roomStatus", "ابتدا لینک ویدئو را ثبت کن."); return; }
   sendWS({ t: "start" });
 }
-function showPlayGate() {
-  // Autoplay was blocked by the browser (very common on mobile / after tab sleep).
-  // Give the member ONE obvious click to join playback instead of a tiny hint text.
-  $("videoEmpty").classList.remove("hidden");
-  $("videoEmpty").innerHTML = `<span class="empty-play">▶</span><strong>برای شروع پخش همگام، اینجا کلیک کن</strong><small>مرورگر پخش خودکار را موقتاً مسدود کرده؛ با همین یک کلیک وصل می‌شوی.</small>`;
-}
-function scheduleSyncRetry(ms = 500) {
-  if (syncRetryTimer) return;
-  syncRetryTimer = setTimeout(() => {
-    syncRetryTimer = null;
-    if (!remoteState || !roomData || roomData.state !== "playing" || !currentVideoUrl) return;
-    // The retry must never override a NEWER local user action: a sender does not
-    // receive its own playback echo, so its remote anchor stays older than its intent.
-    if (myLastPublishedAt > remoteStateAt) return;
-    syncVideo(remoteState);
-  }, ms);
-}
 function applyRemoteVideoState(data) {
   remoteState = data;
-  remoteStateAt = Date.now();
   if (!data.videoUrl) return;
   if (currentVideoUrl !== data.videoUrl) {
     currentVideoUrl = data.videoUrl;
@@ -454,27 +412,16 @@ function applyRemoteVideoState(data) {
     video.load();
   }
   if (video.readyState >= 1) syncVideo(data);
-  else scheduleSyncRetry(600);
 }
-// Applies the given room playback state to OUR video. Every effect we trigger here
-// is marked in pendingRemote so the resulting media events are recognized as remote
-// echoes and are NOT re-published to the room (the old ping-pong bug).
 function syncVideo(data) {
-  remoteState = data;
-  const target = Number(data.currentTime) || 0;
-  if (!seekDragging && Math.abs(video.currentTime - target) > 1.2) {
-    pendingRemote.seek = target;
-    pendingRemote.seekAt = Date.now();
-    try { video.currentTime = target; } catch {}
+  if (isApplyingRemote) return;
+  isApplyingRemote = true;
+  if (Math.abs(video.currentTime - (Number(data.currentTime) || 0)) > 1.8) {
+    try { video.currentTime = Number(data.currentTime) || 0; } catch {}
   }
-  if (data.isPlaying && video.paused) {
-    pendingRemote.playUntil = Date.now() + 3000;
-    video.play().catch(() => { pendingRemote.playUntil = 0; showPlayGate(); });
-  } else if (!data.isPlaying && !video.paused) {
-    pendingRemote.pauseUntil = Date.now() + 3000;
-    video.pause();
-  }
-  scheduleSyncRetry(500);
+  if (data.isPlaying && video.paused) video.play().catch(() => setText("playerStatus", "برای شروع پخش، دکمه Play را بزن."));
+  if (!data.isPlaying && !video.paused) video.pause();
+  setTimeout(() => { isApplyingRemote = false; }, 350);
 }
 video.addEventListener("loadedmetadata", () => {
   $("videoEmpty").classList.add("hidden");
@@ -489,65 +436,12 @@ video.addEventListener("error", () => {
   setText("playerStatus", "ممکن است لینک مستقیم نباشد یا کدک ویدئو با مرورگر سازگار نباشد.");
 });
 function publishPlayback(isPlaying) {
-  if (!roomData) return;
-  if (sendWS({ t: "playback", isPlaying, currentTime: video.currentTime })) {
-    myLastPublished = { isPlaying: Boolean(isPlaying), currentTime: video.currentTime };
-    myLastPublishedAt = Date.now();
-  } else {
-    setText("playerStatus", "ارسال وضعیت پخش به اتاق ناموفق بود.");
-  }
+  if (!roomData || isApplyingRemote) return;
+  if (!sendWS({ t: "playback", isPlaying, currentTime: video.currentTime })) setText("playerStatus", "ارسال وضعیت پخش به اتاق ناموفق بود.");
 }
-// Publish only USER intents: media events that were merely the echo of a remote
-// apply (matched against pendingRemote markers) must stay silent, otherwise a
-// buffering-delayed "seeked"/"play"/"pause" re-broadcasts stale local state
-// and drags/pauses the whole room (the ping-pong bug).
-video.addEventListener("play", () => {
-  if (Date.now() < pendingRemote.playUntil) { pendingRemote.playUntil = 0; return; }
-  publishPlayback(true);
-});
-video.addEventListener("pause", () => {
-  if (Date.now() < pendingRemote.pauseUntil) { pendingRemote.pauseUntil = 0; return; }
-  publishPlayback(false);
-});
-video.addEventListener("seeked", () => {
-  if (pendingRemote.seek !== null && Date.now() - pendingRemote.seekAt < 5000 &&
-      Math.abs(video.currentTime - pendingRemote.seek) < 0.7) {
-    pendingRemote.seek = null;
-    return;
-  }
-  publishPlayback(!video.paused);
-});
-// One click on the "join playback" gate starts the video (a real user gesture
-// always satisfies the autoplay policy) without re-broadcasting noise.
-$("videoEmpty").addEventListener("click", () => {
-  if (!currentVideoUrl) return;
-  $("videoEmpty").classList.add("hidden");
-  video.play().catch(() => {});
-});
-// Any real user gesture OUTSIDE the player controls (chat, buttons, page body)
-// is a chance to recover autoplay-blocked playback: join playback without ever
-// fighting the play/pause buttons (those drive their own state).
-document.addEventListener("click", (event) => {
-  if (event.target.closest && event.target.closest(".custom-video-controls, .video-shell, #videoEmpty")) return;
-  if (roomData && roomData.state === "playing" && roomData.isPlaying && video.paused && currentVideoUrl) {
-    // Do not fight a fresh local pause with a stale room flag.
-    if (myLastPublished && !myLastPublished.isPlaying && myLastPublishedAt > remoteStateAt) return;
-    pendingRemote.playUntil = Date.now() + 3000;
-    video.play().catch(() => showPlayGate());
-  }
-});
-// Returning to a background/mobile tab: the browser paused our video while hidden;
-// re-join playback — but never rewind someone who kept watching fine on their own.
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && roomData && roomData.state === "playing" && remoteState && video.paused && myLastPublishedAt <= remoteStateAt) {
-    syncVideo(remoteState);
-  }
-});
-// While the user drags the seek bar, remote seeks must not fight the drag.
-$("seekBar").addEventListener("pointerdown", () => { seekDragging = true; });
-["pointerup", "pointercancel", "change"].forEach(evName => {
-  $("seekBar").addEventListener(evName, () => { seekDragging = false; });
-});
+video.addEventListener("play", () => publishPlayback(true));
+video.addEventListener("pause", () => publishPlayback(false));
+video.addEventListener("seeked", () => { if (!isApplyingRemote) publishPlayback(!video.paused); });
 $("seekBar").addEventListener("input", () => {
   if (!Number.isFinite(video.duration) || video.duration <= 0) return;
   const target = (Number($("seekBar").value) / 1000) * video.duration;
