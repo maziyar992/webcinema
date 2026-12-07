@@ -1031,6 +1031,21 @@ async function initCFW() {
   }
 }
 
+window.addEventListener("beforeunload", () => {
+  if (!currentRoomId || !myUid || !firebaseIdToken) return;
+  const now = Date.now();
+  const url = CFW_URL + "/db/rooms/" + encodeURIComponent(currentRoomId) + "/members/" + encodeURIComponent(myUid) + ".json?auth=" + encodeURIComponent(firebaseIdToken);
+  fetch(url, {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ online: false, ready: false, offlineAt: now }), keepalive: true
+  }).catch(() => {});
+  if (memberCount(roomData && roomData.members) <= 1) {
+    fetch(CFW_URL + "/db/rooms/" + encodeURIComponent(currentRoomId) + ".json?auth=" + encodeURIComponent(firebaseIdToken), {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ emptySince: now }), keepalive: true
+    }).catch(() => {});
+  }
+});
 loadIMDbLists();
 initCFW();
 navigate(location.hash.slice(1) || "home");
