@@ -421,7 +421,7 @@ class FirebaseRoomSocket {
         if (!next) { this.emit({ t: "closed" }); this.close(); return; }
         const oldRev = Number(old && old.playbackRev) || 0;
         const rev = Number(next.playbackRev) || 0;
-        this.emit({ t: "state", room: next, now: Date.now(), kind: rev !== oldRev ? "playback" : "members", by: next.playbackBy || null, rev });
+        this.emit({ t: "state", room: next, now: Date.now(), kind: rev !== oldRev && old && old.state === next.state && old.videoUrl === next.videoUrl ? "playback" : "members", by: next.playbackBy || null, rev });
         const messages = firebaseMessageRows(next.messages);
         for (const message of messages) {
           if (message && message.id && !this.seenMessages.has(message.id)) {
