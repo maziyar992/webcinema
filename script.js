@@ -479,7 +479,7 @@ class FirebaseRoomSocket {
         return messages.slice(-30);
       });
     } else if (msg.t === "leave") {
-      await firebaseTransaction("rooms/" + id, room => {
+      const result = await firebaseTransaction("rooms/" + id, room => {
         if (!room) return undefined;
         if (room.members && room.members[uid]) {
           room.members[uid].online = false; room.members[uid].ready = false; room.members[uid].offlineAt = now;
@@ -490,6 +490,16 @@ class FirebaseRoomSocket {
         else if (room.owner === uid) room.owner = online[0][0];
         return room;
       });
+      if (result.committed && result.data && activeMembers(result.data.members).length === 0) {
+        const emptySince = Number(result.data.emptySince) || now;
+        setTimeout(() => {
+          firebaseTransaction("rooms/" + id, room => {
+            if (!room || activeMembers(room.members).length) return undefined;
+            if (Date.now() - (Number(room.emptySince) || emptySince) < 60000) return undefined;
+            return null;
+          }).catch(error => console.warn("[WebCinema] Delayed room cleanup failed:", error));
+        }, Math.max(1000, 60000 - (Date.now() - emptySince)));
+      }
     } else if (msg.t === "close") {
       await firebaseTransaction("rooms/" + id, room => room && room.owner === uid ? null : undefined);
     }
