@@ -139,6 +139,8 @@ let reconnectTimer = null;
 let reconnectTries = 0;
 let intentionalClose = false;
 let seekCommitTimer = null;
+let playbackSeq = 0;
+let lastAppliedPlaybackRev = 0;
 
 function randomHex(bytes) {
   const arr = new Uint8Array(bytes); crypto.getRandomValues(arr);
@@ -239,6 +241,7 @@ function closeSocket() {
 }
 function cleanupLocalRoom() {
   closeSocket();
+  playbackSeq = 0; lastAppliedPlaybackRev = 0;
   currentRoomId = null; roomData = null; roomMessages = []; remoteState = null; lastShownState = null;
   currentVideoUrl = ""; reconnectTries = 0; myLastPublished = null; myLastPublishedAt = 0; remoteStateAt = 0;
   if (syncRetryTimer) { clearTimeout(syncRetryTimer); syncRetryTimer = null; }
@@ -326,6 +329,10 @@ function scheduleReconnect() {
 }
 function handleServerMessage(msg) {
   if (msg.t === "state") onRoomState(msg.room, msg);
+  else if (msg.t === "playbackAck") {
+    const rev = Number(msg.rev);
+    if (Number.isFinite(rev)) lastAppliedPlaybackRev = Math.max(lastAppliedPlaybackRev, rev);
+  }
   else if (msg.t === "chat") { roomMessages.push(msg.msg); roomMessages = roomMessages.slice(-30); renderChat(roomMessages); }
   else if (msg.t === "closed") {
     const wasHost = roomData?.owner === myUid;
@@ -335,6 +342,9 @@ function handleServerMessage(msg) {
   else if (msg.t === "error") { setFormStatus("roomStatus", msg.message || "خطا"); setText("playerStatus", msg.message || "خطا"); }
 }
 function onRoomState(room, meta) {
+  const incomingRev = Number(meta?.rev ?? room?.playbackRev ?? 0);
+  if (Number.isFinite(incomingRev) && incomingRev < lastAppliedPlaybackRev) return;
+  if (Number.isFinite(incomingRev)) lastAppliedPlaybackRev = Math.max(lastAppliedPlaybackRev, incomingRev);
   roomData = room;
   renderMembers(room);
   const stateChanged = lastShownState !== room.state;
@@ -355,6 +365,8 @@ function onRoomState(room, meta) {
 }
 function enterRoomUI(id, name, joined) {
   currentRoomId = id; currentUserName = name; reconnectTries = 0;
+  playbackSeq = 0;
+  lastAppliedPlaybackRev = Number(joined.room?.playbackRev) || 0;
   roomMessages = joined.messages || [];
   $("roomCodeDisplay").textContent = id;
   $("copyInviteBtn").onclick = async () => {
@@ -532,7 +544,8 @@ video.addEventListener("error", () => {
 });
 function publishPlayback(isPlaying) {
   if (!roomData) return;
-  if (sendWS({ t: "playback", isPlaying, currentTime: video.currentTime })) {
+  const seq = ++playbackSeq;
+  if (sendWS({ t: "playback", isPlaying, currentTime: video.currentTime, seq })) {
     myLastPublished = { isPlaying: Boolean(isPlaying), currentTime: video.currentTime };
     myLastPublishedAt = Date.now();
   } else {
@@ -559,7 +572,13 @@ video.addEventListener("seeked", () => {
     pendingRemote.seek = null;
     return;
   }
-  publishPlayback(!video.paused);
+  // Coalesce clustered seeked events (e.g. repeated +/-10s clicks) into the
+  // final position. Play/pause intents remain immediate and ordered by server.
+  if (seekCommitTimer) clearTimeout(seekCommitTimer);
+  seekCommitTimer = setTimeout(() => {
+    seekCommitTimer = null;
+    publishPlayback(!video.paused);
+  }, 140);
 });
 // One click on the "join playback" gate starts the video (a real user gesture
 // always satisfies the autoplay policy) without re-broadcasting noise.
