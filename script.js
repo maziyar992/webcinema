@@ -139,7 +139,7 @@ let pingTimer = null;
 let reconnectTimer = null;
 let reconnectTries = 0;
 let intentionalClose = false;
-let lastSeekWrite = 0;
+let seekCommitTimer = null;
 
 function randomHex(bytes) {
   const arr = new Uint8Array(bytes); crypto.getRandomValues(arr);
@@ -532,6 +532,8 @@ video.addEventListener("pause", () => {
   publishPlayback(false);
 });
 video.addEventListener("seeked", () => {
+  // Ignore intermediate seek events while the user is dragging the seek bar.
+  if (seekDragging) return;
   if (pendingRemote.seek !== null && Date.now() - pendingRemote.seekAt < 5000 &&
       Math.abs(video.currentTime - pendingRemote.seek) < 0.7) {
     pendingRemote.seek = null;
@@ -567,16 +569,23 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 // While the user drags the seek bar, remote seeks must not fight the drag.
+// Publish only the final position after release, not every intermediate slider step.
+function commitSeekBar() {
+  seekDragging = false;
+  if (seekCommitTimer) clearTimeout(seekCommitTimer);
+  seekCommitTimer = setTimeout(() => {
+    seekCommitTimer = null;
+    publishPlayback(!video.paused);
+  }, 120);
+}
 $("seekBar").addEventListener("pointerdown", () => { seekDragging = true; });
 ["pointerup", "pointercancel", "change"].forEach(evName => {
-  $("seekBar").addEventListener(evName, () => { seekDragging = false; });
+  $("seekBar").addEventListener(evName, commitSeekBar);
 });
 $("seekBar").addEventListener("input", () => {
   if (!Number.isFinite(video.duration) || video.duration <= 0) return;
   const target = (Number($("seekBar").value) / 1000) * video.duration;
   video.currentTime = target;
-  const now = Date.now();
-  if (now - lastSeekWrite > 180) { lastSeekWrite = now; publishPlayback(!video.paused); }
 });
 $("volumeBar").addEventListener("input", () => { video.volume = Number($("volumeBar").value); });
 video.volume = 1;
