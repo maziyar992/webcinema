@@ -388,7 +388,9 @@ class FirebaseRoomSocket {
         return room;
       });
       if (!result.committed) { const error = new Error("این اتاق وجود ندارد یا بسته شده است."); error.code = "not_found"; throw error; }
-    } else return;
+    } else if (msg.t !== "join" && msg.t !== "create") {
+      return this.processCommand(msg);
+    }
     const snapshot = await firebaseDb("rooms/" + id);
     if (!snapshot.data) { const error = new Error("اتاق پیدا نشد."); error.code = "not_found"; throw error; }
     this.lastRoom = snapshot.data;
@@ -407,8 +409,8 @@ class FirebaseRoomSocket {
       if (this.readyState !== 1 || stream !== this.stream) return;
       try {
         const payload = JSON.parse(event.data);
-        const old = this.lastRoom;
-        let next = old;
+        const old = this.lastRoom ? JSON.parse(JSON.stringify(this.lastRoom)) : null;
+        let next = this.lastRoom;
         if (event.type === "put" && payload.path === "/") next = payload.data;
         else if (!next) next = {};
         else if (event.type === "put") next = setFirebasePath(next, payload.path, payload.data);
