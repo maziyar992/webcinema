@@ -112,3 +112,4 @@ export default {
 // Retained only because the existing Wrangler configuration may still contain
 // the old ROOMS binding/migration. The proxy never calls or stores data here.
 export class Room extends DurableObject {}
+export class RoomDurableObject extends DurableObject {}
