@@ -128,7 +128,6 @@ let currentUserName = "";
 let currentVideoUrl = "";
 let seekDragging = false;       // user is dragging the shared seek bar right now
 let syncRetryTimer = null;      // converge-again timer for dropped/interrupted remote states
-let lastPongAt = Date.now();    // WebSocket liveness watchdog (pong deadline)
 let myLastPublished = null;      // { isPlaying, currentTime } last state WE published
 let myLastPublishedAt = 0;       // when WE last published (user intent supersedes stale room anchor)
 let remoteStateAt = 0;           // when the newest remote playback state arrived
@@ -231,6 +230,7 @@ function sendWS(obj) { if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSO
 function stopTimers() {
   if (pingTimer) clearInterval(pingTimer); pingTimer = null;
   if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = null;
+  if (seekCommitTimer) clearTimeout(seekCommitTimer); seekCommitTimer = null;
 }
 function closeSocket() {
   intentionalClose = true; stopTimers();
@@ -258,25 +258,35 @@ function connectRoom(id, mode, name, videoUrl) {
     const timeout = setTimeout(() => { if (!settled) { settled = true; try { socket.close(); } catch {} reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); } }, 12000);
     socket.onopen = () => {
       socket.send(JSON.stringify({ t: mode, uid: myUid, token: myToken, name, videoUrl }));
-      lastPongAt = Date.now();
+      let socketLastPongAt = Date.now();
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
-        if (socket.readyState === WebSocket.OPEN) socket.send("ping");
-        // Liveness watchdog: if the server has not answered the last ~3 pings,
-        // the socket is a zombie (common after mobile network switches) — force close
-        // so scheduleReconnect() builds a fresh, working connection.
-        if (Date.now() - lastPongAt > 70000) { try { socket.close(); } catch {} }
-      }, 25000);
+        if (socket !== ws || socket.readyState !== WebSocket.OPEN) return;
+        try { socket.send("ping"); }
+        catch (error) { console.warn("[WebCinema] WebSocket ping failed:", error); }
+        // Allow background tabs and temporarily throttled timers more breathing room.
+        if (Date.now() - socketLastPongAt > 120000) {
+          console.warn("[WebCinema] WebSocket heartbeat timed out; reconnecting.");
+          try { socket.close(4000, "heartbeat timeout"); } catch {}
+        }
+      }, 20000);
     };
     socket.onmessage = (event) => {
-      if (event.data === "pong") { lastPongAt = Date.now(); return; }
+      if (socket !== ws) return;
+      if (event.data === "pong") { socketLastPongAt = Date.now(); return; }
       let msg; try { msg = JSON.parse(event.data); } catch { return; }
       if (!settled && msg.t === "joined") { settled = true; clearTimeout(timeout); resolve(msg); return; }
       if (!settled && msg.t === "error") { settled = true; clearTimeout(timeout); intentionalClose = true; try { socket.close(); } catch {} reject(Object.assign(new Error(msg.message || "ورود به اتاق ناموفق بود."), { code: msg.code })); return; }
       if (settled) handleServerMessage(msg);
     };
-    socket.onerror = () => {};
-    socket.onclose = () => {
+    socket.onerror = (event) => {
+      console.warn("[WebCinema] WebSocket error:", event);
+    };
+    socket.onclose = (event) => {
+      console.warn("[WebCinema] WebSocket closed:", {
+        code: event.code, reason: event.reason, wasClean: event.wasClean,
+        room: id, settled
+      });
       if (!settled) { settled = true; clearTimeout(timeout); reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); return; }
       if (socket !== ws || intentionalClose) return;
       scheduleReconnect();
@@ -284,25 +294,34 @@ function connectRoom(id, mode, name, videoUrl) {
   });
 }
 function scheduleReconnect() {
-  if (!currentRoomId || reconnectTimer) return;
-  if (reconnectTries >= 6) { setFormStatus("roomStatus", "اتصال با CFW قطع شد. صفحه را رفرش کن."); setText("playerStatus", "اتصال با CFW قطع شد."); return; }
+  if (!currentRoomId || reconnectTimer || intentionalClose) return;
   reconnectTries++;
-  setFormStatus("roomStatus", "اتصال قطع شد؛ در حال اتصال مجدد…");
-  setText("playerStatus", "اتصال قطع شد؛ در حال اتصال مجدد…");
+  setFormStatus("roomStatus", "اتصال قطع شد؛ در حال تلاش برای اتصال مجدد…");
+  setText("playerStatus", "اتصال قطع شد؛ در حال تلاش برای اتصال مجدد…");
+  // Keep retrying with capped exponential backoff; a brief network outage
+  // must not permanently strand the room after a fixed number of attempts.
+  const baseDelay = Math.min(1000 * (2 ** Math.min(reconnectTries - 1, 5)), 30000);
+  const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
+    if (!currentRoomId || intentionalClose) return;
     try {
       const joined = await connectRoom(currentRoomId, "join", currentUserName);
       reconnectTries = 0;
       roomMessages = joined.messages || [];
       renderChat(roomMessages);
       onRoomState(joined.room, null);
-      setFormStatus("roomStatus", "دوباره متصل شدی.", true);
+      setFormStatus("roomStatus", "اتصال دوباره برقرار شد.", true);
     } catch (e) {
-      if (e.code === "not_found") { setFormStatus("roomStatus", "این اتاق دیگر در دسترس نیست."); cleanupLocalRoom(); restoreWatchForm(); navigate("watch"); }
-      else scheduleReconnect();
+      if (e.code === "not_found") {
+        setFormStatus("roomStatus", "این اتاق دیگر در دسترس نیست.");
+        cleanupLocalRoom(); restoreWatchForm(); navigate("watch");
+      } else {
+        console.warn("[WebCinema] Reconnect attempt failed:", e);
+        scheduleReconnect();
+      }
     }
-  }, Math.min(1000 * reconnectTries, 5000));
+  }, delay);
 }
 function handleServerMessage(msg) {
   if (msg.t === "state") onRoomState(msg.room, msg);
