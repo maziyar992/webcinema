@@ -290,10 +290,10 @@ function firebaseMessageRows(messages) {
 async function maintainFirebaseRoom(id, uid) {
   const now = Date.now();
   try {
-    await firebaseDb("rooms/" + id + "/members/" + uid, { method: "PATCH", body: { online: true, lastSeen: now } });
     await firebaseTransaction("rooms/" + id, room => {
-      if (!room) return undefined;
-      room.members = room.members || {};
+      if (!room || !room.members || !room.members[uid]) return undefined;
+      room.members[uid].online = true;
+      room.members[uid].lastSeen = now;
       Object.values(room.members).forEach(member => {
         if (member && member.online !== false && member.lastSeen && now - member.lastSeen > 50000) {
           member.online = false; member.ready = false; member.offlineAt = now;
