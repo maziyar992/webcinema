@@ -160,6 +160,349 @@ function loadIdentity() {
 }
 loadIdentity();
 
+// ---------- Firebase REST transport through Cloudflare proxy ----------
+const FIREBASE_API_KEY = "AIzaSyDVEUfqRCG2q0EM10RoUWkYeYs2M39ferE";
+let firebaseIdToken = "";
+let firebaseRefreshToken = "";
+let firebaseTokenExpiry = 0;
+
+async function proxyAuth(path, options) {
+  const response = await fetch(CFW_URL + path, {
+    ...options,
+    headers: { "Accept": "application/json", ...(options.body ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}) },
+    cache: "no-store"
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message || data.error || ("Firebase Auth HTTP " + response.status));
+  return data;
+}
+async function firebaseSignIn() {
+  const data = await proxyAuth("/auth/v1/accounts:signUp?key=" + encodeURIComponent(FIREBASE_API_KEY), {
+    method: "POST", body: JSON.stringify({ returnSecureToken: true })
+  });
+  myUid = data.localId;
+  myToken = data.idToken;
+  firebaseIdToken = data.idToken;
+  firebaseRefreshToken = data.refreshToken;
+  firebaseTokenExpiry = Date.now() + (Number(data.expiresIn) || 3600) * 1000;
+  try {
+    sessionStorage.setItem("wc_firebase_uid", myUid);
+    sessionStorage.setItem("wc_firebase_refresh", firebaseRefreshToken);
+    sessionStorage.setItem("wc_firebase_expiry", String(firebaseTokenExpiry));
+  } catch {}
+}
+async function firebaseRefresh() {
+  if (!firebaseRefreshToken) return firebaseSignIn();
+  const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: firebaseRefreshToken });
+  const response = await fetch(CFW_URL + "/auth/v1/token?key=" + encodeURIComponent(FIREBASE_API_KEY), {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+    body, cache: "no-store"
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) return firebaseSignIn();
+  firebaseIdToken = data.id_token;
+  firebaseRefreshToken = data.refresh_token || firebaseRefreshToken;
+  myUid = data.user_id || myUid;
+  myToken = firebaseIdToken;
+  firebaseTokenExpiry = Date.now() + (Number(data.expires_in) || 3600) * 1000;
+  try {
+    sessionStorage.setItem("wc_firebase_uid", myUid);
+    sessionStorage.setItem("wc_firebase_refresh", firebaseRefreshToken);
+    sessionStorage.setItem("wc_firebase_expiry", String(firebaseTokenExpiry));
+  } catch {}
+}
+async function ensureFirebaseAuth() {
+  if (!firebaseIdToken) {
+    try {
+      myUid = sessionStorage.getItem("wc_firebase_uid") || myUid;
+      firebaseRefreshToken = sessionStorage.getItem("wc_firebase_refresh") || "";
+      firebaseTokenExpiry = Number(sessionStorage.getItem("wc_firebase_expiry")) || 0;
+    } catch {}
+    if (firebaseRefreshToken && firebaseTokenExpiry > Date.now() + 60000) {
+      await firebaseRefresh();
+    } else {
+      await firebaseSignIn();
+    }
+  } else if (Date.now() > firebaseTokenExpiry - 60000) {
+    await firebaseRefresh();
+  }
+}
+async function firebaseDb(path, options, retry) {
+  await ensureFirebaseAuth();
+  const url = CFW_URL + "/db/" + path + ".json?auth=" + encodeURIComponent(firebaseIdToken);
+  const headers = { "Accept": "application/json", ...((options && options.headers) || {}) };
+  if (options && options.body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(url, {
+    method: (options && options.method) || "GET",
+    headers,
+    body: options && options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    cache: "no-store"
+  });
+  if (response.status === 401 && !retry) {
+    await firebaseRefresh();
+    return firebaseDb(path, options, true);
+  }
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
+  if (!response.ok) {
+    const error = new Error(data && data.error ? data.error : ("Firebase Database HTTP " + response.status));
+    error.status = response.status;
+    throw error;
+  }
+  return { data, etag: response.headers.get("ETag") };
+}
+async function firebaseTransaction(path, updater, attempts) {
+  const maxAttempts = attempts || 8;
+  for (let i = 0; i < maxAttempts; i++) {
+    const current = await firebaseDb(path, { headers: { "X-Firebase-ETag": "true" } });
+    const next = updater(current.data);
+    if (next === undefined) return { committed: false, data: current.data };
+    const response = await fetch(CFW_URL + "/db/" + path + ".json?auth=" + encodeURIComponent(firebaseIdToken), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-Match": current.etag || "null_etag", "Accept": "application/json" },
+      body: JSON.stringify(next), cache: "no-store"
+    });
+    if (response.status === 401) { await firebaseRefresh(); continue; }
+    if (response.status === 412) continue;
+    const raw = await response.text();
+    let data = null; try { data = raw ? JSON.parse(raw) : null; } catch {}
+    if (!response.ok) throw new Error(data && data.error ? data.error : ("Firebase write HTTP " + response.status));
+    return { committed: true, data };
+  }
+  throw new Error("تغییر هم‌زمان اطلاعات اتاق زیاد بود؛ دوباره امتحان کن.");
+}
+function setFirebasePath(target, path, value) {
+  const parts = String(path || "").split("/").filter(Boolean);
+  if (!parts.length) return value;
+  let node = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!node[parts[i]] || typeof node[parts[i]] !== "object") node[parts[i]] = {};
+    node = node[parts[i]];
+  }
+  if (value === null) delete node[parts[parts.length - 1]];
+  else node[parts[parts.length - 1]] = value;
+  return target;
+}
+function firebaseMessageRows(messages) {
+  return Array.isArray(messages) ? messages : Object.values(messages || {});
+}
+async function maintainFirebaseRoom(id, uid) {
+  const now = Date.now();
+  try {
+    await firebaseDb("rooms/" + id + "/members/" + uid, { method: "PATCH", body: { online: true, lastSeen: now } });
+    await firebaseTransaction("rooms/" + id, room => {
+      if (!room) return undefined;
+      room.members = room.members || {};
+      Object.values(room.members).forEach(member => {
+        if (member && member.online !== false && member.lastSeen && now - member.lastSeen > 50000) {
+          member.online = false; member.ready = false; member.offlineAt = now;
+        }
+      });
+      const online = Object.entries(room.members).filter(entry => entry[1] && entry[1].online !== false)
+        .sort((a,b) => (Number(a[1].joinedAt)||0) - (Number(b[1].joinedAt)||0));
+      if (room.owner && room.members[room.owner] && room.members[room.owner].online === false) {
+        const owner = room.members[room.owner];
+        if (!owner.offlineAt || now - owner.offlineAt >= 15000) {
+          const next = online.find(entry => entry[0] !== room.owner) || online[0];
+          if (next) room.owner = next[0];
+        }
+      }
+      if (!online.length) {
+        room.emptySince = room.emptySince || now;
+        if (now - room.emptySince >= 60000) return null;
+      } else room.emptySince = null;
+      Object.entries(room.members).forEach(([memberId, member]) => {
+        if (member && member.online === false && member.offlineAt && now - member.offlineAt > 60000 && memberId !== room.owner) {
+          delete room.members[memberId];
+        }
+      });
+      return room;
+    });
+  } catch (error) {
+    console.warn("[WebCinema] Firebase room maintenance failed:", error);
+  }
+}
+
+class FirebaseRoomSocket {
+  constructor(roomId) {
+    this.roomId = roomId;
+    this.readyState = 0;
+    this.onopen = null;
+    this.onmessage = null;
+    this.onclose = null;
+    this.onerror = null;
+    this.stream = null;
+    this.heartbeat = null;
+    this.lastRoom = null;
+    this.seenMessages = new Set();
+    this.closedIntentionally = false;
+    queueMicrotask(() => {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      if (this.onopen) this.onopen();
+    });
+  }
+  emit(data) {
+    if (this.readyState === 1 && this.onmessage) this.onmessage({ data: typeof data === "string" ? data : JSON.stringify(data) });
+  }
+  fail(error, code) {
+    this.emit({ t: "error", code: code || "firebase_error", message: error.message || "ارتباط با Firebase ناموفق بود." });
+  }
+  send(raw) {
+    if (this.readyState !== 1) return;
+    if (raw === "ping") { this.emit("pong"); return; }
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    this.process(msg).catch(error => {
+      console.warn("[WebCinema] Firebase room request failed:", error);
+      this.fail(error, error.code);
+    });
+  }
+  async process(msg) {
+    await ensureFirebaseAuth();
+    const id = this.roomId;
+    const uid = myUid;
+    const now = Date.now();
+    if (msg.t === "create") {
+      const room = {
+        owner: uid, videoUrl: msg.videoUrl, state: "lobby", isPlaying: false, currentTime: 0,
+        updatedAt: now, createdAt: now, playbackRev: 0, playbackBy: uid, emptySince: null,
+        members: { [uid]: { name: cleanName(msg.name), ready: false, online: true, joinedAt: now, lastSeen: now } },
+        messages: []
+      };
+      const result = await firebaseTransaction("rooms/" + id, current => current === null ? room : undefined);
+      if (!result.committed) { const error = new Error("این کد قبلاً استفاده شده است."); error.code = "exists"; throw error; }
+    } else if (msg.t === "join") {
+      const result = await firebaseTransaction("rooms/" + id, room => {
+        if (!room) return undefined;
+        room.members = room.members || {};
+        const existing = room.members[uid];
+        const count = Object.values(room.members).filter(member => member && member.online !== false).length;
+        if (!existing && count >= MAX_MEMBERS) { const error = new Error("ظرفیت اتاق تکمیل شده است."); error.code = "full"; throw error; }
+        room.members[uid] = {
+          name: cleanName(msg.name), ready: existing && existing.online ? Boolean(existing.ready) : false,
+          online: true, joinedAt: existing && existing.joinedAt ? existing.joinedAt : now, lastSeen: now, offlineAt: null
+        };
+        room.emptySince = null;
+        return room;
+      });
+      if (!result.committed) { const error = new Error("این اتاق وجود ندارد یا بسته شده است."); error.code = "not_found"; throw error; }
+    } else return;
+    const snapshot = await firebaseDb("rooms/" + id);
+    if (!snapshot.data) { const error = new Error("اتاق پیدا نشد."); error.code = "not_found"; throw error; }
+    this.lastRoom = snapshot.data;
+    const messages = firebaseMessageRows(snapshot.data.messages);
+    messages.forEach(item => item && item.id && this.seenMessages.add(item.id));
+    this.emit({ t: "joined", uid, room: snapshot.data, messages, now });
+    this.openStream();
+    this.heartbeat = setInterval(() => maintainFirebaseRoom(id, uid), 15000);
+  }
+  openStream() {
+    if (this.stream) this.stream.close();
+    const url = CFW_URL + "/db/rooms/" + encodeURIComponent(this.roomId) + ".json?auth=" + encodeURIComponent(firebaseIdToken);
+    const stream = new EventSource(url);
+    this.stream = stream;
+    const consume = event => {
+      if (this.readyState !== 1 || stream !== this.stream) return;
+      try {
+        const payload = JSON.parse(event.data);
+        const old = this.lastRoom;
+        let next = old;
+        if (event.type === "put" && payload.path === "/") next = payload.data;
+        else if (!next) next = {};
+        else if (event.type === "put") next = setFirebasePath(next, payload.path, payload.data);
+        else if (event.type === "patch" && payload.data) {
+          Object.entries(payload.data).forEach(([key, value]) => { next = setFirebasePath(next, payload.path + "/" + key, value); });
+        }
+        this.lastRoom = next;
+        if (!next) { this.emit({ t: "closed" }); this.close(); return; }
+        const oldRev = Number(old && old.playbackRev) || 0;
+        const rev = Number(next.playbackRev) || 0;
+        this.emit({ t: "state", room: next, now: Date.now(), kind: rev !== oldRev ? "playback" : "members", by: next.playbackBy || null, rev });
+        const messages = firebaseMessageRows(next.messages);
+        for (const message of messages) {
+          if (message && message.id && !this.seenMessages.has(message.id)) {
+            this.seenMessages.add(message.id);
+            this.emit({ t: "chat", msg: message });
+          }
+        }
+      } catch (error) { console.warn("[WebCinema] Firebase stream event error:", error); }
+    };
+    stream.addEventListener("put", consume);
+    stream.addEventListener("patch", consume);
+    stream.addEventListener("cancel", () => this.fail(new Error("دسترسی به اتاق از طرف Firebase رد شد."), "permission_denied"));
+    stream.addEventListener("auth_revoked", async () => {
+      try { await firebaseRefresh(); this.openStream(); }
+      catch (error) { this.fail(error); }
+    });
+    stream.onerror = () => {
+      if (!this.closedIntentionally) console.warn("[WebCinema] Firebase SSE reconnecting.");
+    };
+  }
+  async processCommand(msg) {
+    const id = this.roomId;
+    const uid = myUid;
+    const now = Date.now();
+    if (msg.t === "playback") {
+      const result = await firebaseTransaction("rooms/" + id, room => {
+        if (!room || !room.members || !room.members[uid]) return undefined;
+        room.isPlaying = Boolean(msg.isPlaying);
+        room.currentTime = Math.max(0, Number(msg.currentTime) || 0);
+        room.updatedAt = now; room.playbackRev = (Number(room.playbackRev) || 0) + 1; room.playbackBy = uid;
+        return room;
+      });
+      if (result.committed) this.emit({ t: "playbackAck", rev: result.data.playbackRev, seq: Number.isSafeInteger(msg.seq) ? msg.seq : null, now });
+    } else if (msg.t === "ready") {
+      await firebaseTransaction("rooms/" + id + "/members/" + uid, member => member ? { ...member, ready: Boolean(msg.ready), lastSeen: now } : undefined);
+    } else if (msg.t === "start") {
+      await firebaseTransaction("rooms/" + id, room => {
+        if (!room || room.owner !== uid) return undefined;
+        if (readyCount(room.members) < 2 || !room.videoUrl) throw new Error("حداقل دو نفر باید آماده باشند و لینک ویدئو ثبت شده باشد.");
+        room.state = "playing"; room.isPlaying = false; room.currentTime = 0;
+        room.updatedAt = now; room.playbackRev = (Number(room.playbackRev) || 0) + 1; room.playbackBy = uid;
+        return room;
+      });
+    } else if (msg.t === "setVideo") {
+      await firebaseTransaction("rooms/" + id, room => {
+        if (!room || room.owner !== uid) throw new Error("فقط میزبان می‌تواند لینک ویدیو را تغییر دهد.");
+        room.videoUrl = msg.url; room.isPlaying = false; room.currentTime = 0;
+        room.updatedAt = now; room.playbackRev = (Number(room.playbackRev) || 0) + 1; room.playbackBy = uid;
+        return room;
+      });
+    } else if (msg.t === "chat") {
+      await firebaseTransaction("rooms/" + id + "/messages", current => {
+        const messages = firebaseMessageRows(current);
+        messages.push({ id: crypto.randomUUID().slice(0,8), uid, name: currentUserName, text: String(msg.text || "").slice(0,300), createdAt: now });
+        return messages.slice(-30);
+      });
+    } else if (msg.t === "leave") {
+      await firebaseTransaction("rooms/" + id, room => {
+        if (!room) return undefined;
+        if (room.members && room.members[uid]) {
+          room.members[uid].online = false; room.members[uid].ready = false; room.members[uid].offlineAt = now;
+        }
+        const online = Object.entries(room.members || {}).filter(entry => entry[1] && entry[1].online !== false)
+          .sort((a,b) => (Number(a[1].joinedAt)||0) - (Number(b[1].joinedAt)||0));
+        if (!online.length) room.emptySince = room.emptySince || now;
+        else if (room.owner === uid) room.owner = online[0][0];
+        return room;
+      });
+    } else if (msg.t === "close") {
+      await firebaseTransaction("rooms/" + id, room => room && room.owner === uid ? null : undefined);
+    }
+  }
+  close() {
+    if (this.readyState === 3) return;
+    this.closedIntentionally = true;
+    this.readyState = 3;
+    if (this.stream) this.stream.close();
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    if (this.onclose) this.onclose({ code: 1000, reason: "closed", wasClean: true });
+  }
+}
+
+
 const video = $("videoPlayer");
 const supportedExtensions = [".mp4", ".webm", ".mkv"];
 function setText(id, message) { $(id).textContent = message; }
@@ -257,7 +600,7 @@ function connectRoom(id, mode, name, videoUrl) {
     let settled = false;
     let socket;
     let socketLastPongAt = Date.now();
-    try { socket = new WebSocket(wsUrl(id)); } catch { reject(new Error("اتصال به CFW برقرار نشد.")); return; }
+    try { socket = new FirebaseRoomSocket(id); } catch { reject(new Error("اتصال به CFW برقرار نشد.")); return; }
     ws = socket;
     const timeout = setTimeout(() => { if (!settled) { settled = true; try { socket.close(); } catch {} reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); } }, 12000);
     socket.onopen = () => {
@@ -677,6 +1020,7 @@ async function initCFW() {
     clearTimeout(t);
     if (!res.ok) throw new Error("HTTP " + res.status);
     cfwReady = true;
+    await ensureFirebaseAuth();
     if (!inviteRoom) setFormStatus("createStatus", "اتصال به CFW برقرار شد.", true);
   } catch (error) {
     console.error("CFW initialization error:", error);
