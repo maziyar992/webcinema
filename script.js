@@ -376,6 +376,8 @@ class FirebaseRoomSocket {
     } else if (msg.t === "join") {
       const result = await firebaseTransaction("rooms/" + id, room => {
         if (!room) return undefined;
+        const onlineNow = Object.values(room.members || {}).filter(member => member && member.online !== false).length;
+        if (!onlineNow && room.emptySince && now - Number(room.emptySince) >= 60000) return null;
         room.members = room.members || {};
         const existing = room.members[uid];
         const count = Object.values(room.members).filter(member => member && member.online !== false).length;
