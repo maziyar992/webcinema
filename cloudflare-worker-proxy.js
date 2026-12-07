@@ -69,11 +69,12 @@ export default {
       return new Response(null, { status: 204, headers: cors });
     }
 
-    if (!isAllowedOrigin(origin)) return json({ error: "Origin not allowed" }, 403, cors);
-
     if (url.pathname === "/" || url.pathname === "/health") {
+      if (origin && !isAllowedOrigin(origin)) return json({ error: "Origin not allowed" }, 403, cors);
       return json({ ok: true, service: "firebase-pass-through-proxy" }, 200, cors);
     }
+
+    if (!isAllowedOrigin(origin)) return json({ error: "Origin not allowed" }, 403, cors);
 
     const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
     if (!allowedMethods.has(request.method)) return json({ error: "Method not allowed" }, 405, cors);
