@@ -253,12 +253,13 @@ function connectRoom(id, mode, name, videoUrl) {
     closeSocket(); intentionalClose = false;
     let settled = false;
     let socket;
+    let socketLastPongAt = Date.now();
     try { socket = new WebSocket(wsUrl(id)); } catch { reject(new Error("اتصال به CFW برقرار نشد.")); return; }
     ws = socket;
     const timeout = setTimeout(() => { if (!settled) { settled = true; try { socket.close(); } catch {} reject(new Error("اتصال به CFW برقرار نشد. اینترنت را بررسی کن.")); } }, 12000);
     socket.onopen = () => {
       socket.send(JSON.stringify({ t: mode, uid: myUid, token: myToken, name, videoUrl }));
-      let socketLastPongAt = Date.now();
+      socketLastPongAt = Date.now();
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (socket !== ws || socket.readyState !== WebSocket.OPEN) return;
