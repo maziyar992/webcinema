@@ -1,0 +1,19 @@
+{
+  "name": "webcinema",
+  "version": "2.0.0",
+  "private": true,
+  "description": "WebCinema — تماشای گروهی فیلم با همگام‌سازی لحظه‌ای (Node.js + WebSocket)",
+  "type": "module",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node scripts/smoke-test.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
