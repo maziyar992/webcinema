@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebCinema — انتقال به سایت اصلی</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       font-family:Tahoma,sans-serif;background:#0f1220;color:#e8e8f0;text-align:center}
+  a{color:#7aa2ff}
+  .box{padding:2rem}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>🎬 WebCinema</h1>
+  <p>این پروژه یک اپلیکیشن Node.js است و روی GitHub Pages اجرا نمی‌شود.</p>
+  <p>در حال انتقال به سایت اصلی…</p>
+  <p>اگر منتقل نشدید: <a id="link" href="https://webcinema.onrender.com">webcinema.onrender.com</a></p>
+</div>
+<script>
+  var target = "https://webcinema.onrender.com";
+  document.getElementById("link").href = target;
+  window.location.replace(target);
+</script>
+</body>
+</html>
