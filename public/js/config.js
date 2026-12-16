@@ -1,8 +1,9 @@
 // ============================================================
 // پیکربندی کلاینت
-// آدرس سرور همگام‌سازی به‌صورت خودکار از «همان مبدا» صفحه تشخیص
-// داده می‌شود؛ یعنی سایت و سرور روی یک دامنه‌اند و نیازی به
-// آدرس جداگانه برای سرور نیست.
+// پیش‌فرض: سرور همگام‌سازی روی «همان مبدا»ی صفحه است (سایت و سرور
+// روی یک دامنه). اگر سایت استاتیک روی یک میزبان جدا است و بک‌اند
+// روی دامنه‌ی دیگر، فقط DEFAULT_SERVER را پر کنید؛ همه‌ی اتصال‌ها
+// (از جمله لینک‌های دعوت) خودکار به همان آدرس می‌روند.
 // برای توسعه محلی می‌توان با ?server=http://localhost:3000 تغییرش داد.
 // ============================================================
 
@@ -13,8 +14,11 @@ function normalizeBase(raw) {
 }
 
 export const CLIENT_CONFIG = {
+  // آدرس بک‌اند هنگام جدا بودن سایت از سرور؛ خالی یعنی همان مبدا
+  DEFAULT_SERVER: "",
+
   // اگر تنظیم شده باشد، همه اتصال‌ها به این آدرس می‌رود (توسعه/دیباگ)
-  serverOverride: normalizeBase(params.get("server")),
+  serverOverride: normalizeBase(params.get("server")) || this.DEFAULT_SERVER,
 
   get wsBase() {
     if (this.serverOverride) return this.serverOverride.replace(/^http/i, "ws");
@@ -23,7 +27,7 @@ export const CLIENT_CONFIG = {
   },
 
   get httpBase() {
-    return this.serverOverride || "";
+    return this.serverOverride;
   },
 
   // سرویس فهرست IMDb (مستقل از سرور اتاق‌ها)
