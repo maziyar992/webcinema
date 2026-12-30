@@ -47,6 +47,7 @@ export function attachWebSocket(httpServer) {
   wss.on("connection", (ws, roomId) => {
     /** @type {{room: any, member: any} | null} */
     let ctx = null;
+    console.log(`[ws] open room=${roomId} at=${new Date().toISOString()}`);
 
     const send = (obj) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
     const sendError = (code, message) => send({ t: "error", code, message });
@@ -70,14 +71,15 @@ export function attachWebSocket(httpServer) {
       else command(msg);
     });
 
-    ws.on("close", () => {
+    ws.on("close", (code, reason) => {
+      console.log(`[ws] close room=${roomId} uid=${ctx ? ctx.member.uid.slice(0, 4) : "none"} code=${code} reason=${String(reason || "").slice(0, 40)}`);
       if (ctx) {
         const { room, member } = ctx;
         ctx = null;
         if (roomManager.markOffline(room, member)) broadcastRoster(room, member.uid, ws);
       }
     });
-    ws.on("error", () => { try { ws.terminate(); } catch {} });
+    ws.on("error", (error) => { console.log(`[ws] error room=${roomId} ${String(error && error.message || error).slice(0, 80)}`); try { ws.terminate(); } catch {} });
 
     // ---------- گام اول: create یا join ----------
     function hello(msg) {
@@ -103,6 +105,7 @@ export function attachWebSocket(httpServer) {
     function command(msg) {
       try {
         const { room, member } = ctx;
+        console.log(`[ws] cmd room=${roomId} uid=${member.uid.slice(0, 4)} t=${msg.t} state=${room.state}`);
         const rosterChanged = roomManager.touch(room, member);
         switch (msg.t) {
           case "ready":
