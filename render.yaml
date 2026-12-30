@@ -1,0 +1,16 @@
+# ============================================================
+# تعریف سرویس (Blueprint) برای استقرار رایگان WebCinema روی Render
+# این فایل را Render به‌صورت خودکار می‌خواند.
+# بعد از اتصال مخزن GitHub، فقط یک بار Need Create Resources را بزنید؛
+# از آن به بعد هر push روی شاخه main خودش دیپلوی می‌شود.
+# ============================================================
+services:
+  - type: web
+    name: webcinema
+    runtime: node
+    plan: free            # رایگان، بدون کارت بانکی
+    region: frankfurt     # نزدیک‌ترین ریجن به ایران → تأخیر کمتر
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health   # همین مسیر نگهبان سلامت سرویس است
+    autoDeploy: true           # دیپلوی خودکار با هر push به main
