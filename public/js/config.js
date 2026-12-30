@@ -36,7 +36,10 @@ export const CLIENT_CONFIG = {
   MAX_MEMBERS: 10,
 
   // آدرس کامل دعوت: ?room=CODE
+  // اگر بک‌اند روی دامنه دیگری است (DEFAULT_SERVER پر باشد)، لینک دعوت
+  // همیشه به آدرس همان سرور اشاره می‌کند، نه صفحه‌ای که کاربر باز کرده.
   inviteLink(roomId) {
-    return `${location.origin}${location.pathname}?room=${encodeURIComponent(roomId)}`;
+    const base = this.serverOverride ? `${this.serverOverride}/` : `${location.origin}${location.pathname}`;
+    return `${base}?room=${encodeURIComponent(roomId)}`;
   },
 };
