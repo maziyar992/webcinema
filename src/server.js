@@ -23,6 +23,8 @@ app.disable("x-powered-by");
 
 // ---------- سلامت سرویس (برای مانیتورینگ پلتفرم و کلاینت) ----------
 app.get(["/health", "/api/health"], (_req, res) => {
+  // سایت استاتیک GitHub Pages هم این مسیر را از دامنه دیگر صدا می‌زند
+  res.setHeader("Access-Control-Allow-Origin", "*");
   res.json({
     ok: true,
     service: "webcinema",
