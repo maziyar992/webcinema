@@ -34,7 +34,7 @@
   `DELETE /api/room/<ID>/events?sid=…` برای بستن نشست.
   هر نشست رویدادها را با شماره ترتیب (seq) نگه می‌دارد؛ کلاینت با `since` poll می‌کند، پس اگر پاسخی
   در مسیر گم شود رویداد در poll بعدی دوباره تحویل داده می‌شود (at-least-once) و هیچ پیامی گم نمی‌شود.
-  مدت نگه‌داری poll به‌صورت خودکار با کیفیت شبکه تنظیم می‌شود (۱۵ ثانیه در شبکه سالم، کاهش تا ۱.۵ ثانیه در شبکه ناپایدار).
+  مدت نگه‌داری poll کوتاه و خودتنظیم است (حداکثر ۴ ثانیه؛ با خطای شبکه تا ۱ ثانیه کم می‌شود). چرا کوتاه؟ اندازه‌گیری از ایران نشان داد بعضی اتصال‌های طول‌عمر به Render بعد از چند ثانیه بی‌صدا رها می‌شوند؛ پس اگر پاسخ poll نرسید، کلاینت سریع با همان `since` روی درخواست تازه دوباره می‌گیرد و رویداد را از دست نمی‌دهد.
 - **WebSocket کلاسیک دست‌نخورده روی سرور باقی است** (`/ws/<ID>`) و با `?transport=ws` در آدرس صفحه
   قابل استفاده است؛ برای شبکه‌هایی که WS در آن‌ها سالم است.
 - کلاینت هر دو مسیر را در `public/js/net/socket.js` دارد و رابطش (`connectRoom/send/close` و کالبک‌ها) یکی است.
@@ -84,7 +84,7 @@
 | زمان‌بندی پاک‌سازی اتاق | `src/config.js` | TTL ۲ ساعت، عمر ۲۴ ساعت |
 | آدرس بک‌اند از دید کلاینت | `DEFAULT_SERVER` در `public/js/config.js` | `https://webcinema-bkcf.onrender.com` (روی خود Render هم‌مبدا محاسبه می‌شود) |
 | انتقال هماهنگی اتاق | `public/js/config.js` → `transport` یا `?transport=ws` | `poll` (HTTP long-poll)؛ گزینه دیگر `ws` |
-| مدت هر long-poll | `POLL_HOLD_MAX_MS` در `public/js/net/socket.js` و `MAX_WAIT_MS` در `src/lib/poll.js` | ۱۵ ثانیه (سقف سرور ۲۰ ثانیه) |
+| مدت هر long-poll | `POLL_HOLD_MAX_MS` در `public/js/net/socket.js` و `MAX_WAIT_MS` در `src/lib/poll.js` | ۴ ثانیه (سقف سرور ۲۰ ثانیه؛ کوتاه برای تاب‌آوری در برابر رها شدن بی‌صدای اتصال) |
 | فهرست IMDb | `TOP_API` در `public/js/config.js` | workerCloudflare |
 
 ## ۵) پایش و بیدارنگه‌داشت (روتین OpenBot)
@@ -147,4 +147,5 @@ OpenBot درخواست بدهد: «ورکفلو WebCinema را در Workflows ب
 - ۱۴۰۵/۱۰/۰۹ — `inviteLink` در `public/js/config.js` اصلاح شد تا وقتی `DEFAULT_SERVER` تنظیم است، لینک دعوت به دامنه سرور اشاره کند.
 - ۱۴۰۵/۱۰/۰۹ — `npm install` از رجیستری اصلی در ایران قطع بود؛ نصب با آینه `registry.npmmirror.com` موفق شد.
 - ۱۴۰۵/۱۰/۰۹ — روتین‌های OpenBot و قوانین چنل تنظیم شد (بخش ۹).
+- ۱۴۰۵/۱۰/۱۰ (تکمیلی) — اندازه‌گیری عمیق‌تر نشان داد مشکل فقط WS نیست: روی همین مسیر شبکه، اتصال‌های TCP طول‌عمر (keep-alive و HTTP/2) به لبه Cloudflareِ Render بعد از چند ثانیه تا چند درخواست بی‌صدا رها می‌شوند (در حالی که GitHub Pages، jsDelivr، Hugging Face و Netlify در همان تست پایدار بودند). برای تاب‌آوری، مدت هر poll در کلاینت از ۱۵ به ۴ ثانیه کم شد تا پاسخِ گم‌شده سریع با `since` قبلی روی درخواست تازه دوباره گرفته شود. اگر قطعی مکرر ادامه داشت، Plan B (Hugging Face Spaces) در دسترس است.
 - ۱۴۰۵/۱۰/۱۰ — کشف قطع بی‌صدای WebSocket از ایران به Render (۲–۶ ثانیه) و اثبات سالم بودن HTTP؛ افزودن انتقال HTTP long-poll به سرور (`src/lib/poll.js`، بازآرایی `src/lib/ws.js` برای سوکت مشترک) و کلاینت (`public/js/net/socket.js` با cursor، تحویل دوباره و تنظیم خودکار مدت poll). `DEFAULT_SERVER` روی آدرس Render تنظیم، CORS برای GitHub Pages اضافه، فونت از جی‌اس‌دلیور، کش JS/CSS غیرفعال شد. تست‌ها: `npm test` = ۲۷ تست WebSocket + ۱۵ تست poll (هر دو سبز) + شبیه‌ساز ۱۷ موردی کلاینت + `check-imports`.
