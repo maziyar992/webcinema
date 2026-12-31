@@ -22,9 +22,12 @@ import { CLIENT_CONFIG } from "../config.js";
 import { store } from "../store.js";
 
 const CONNECT_TIMEOUT_MS = 30000;   // سقف انتظار برای joined (شامل بیدار شدن سرور)
-const POLL_HOLD_MAX_MS = 15000;     // مدت نگه‌داشتن درخواست long-poll
-const POLL_HOLD_MIN_MS = 1500;
-const POLL_EXTRA_TIMEOUT_MS = 3000; // اگر پاسخ poll دیرتر از این آمد، اتصال مشکوک است
+// اندازه‌گیری از شبکه ایران روی Render: بعضی مسیرها اتصال‌های طول‌عمر را بعد از
+// چند ثانیه بی‌صدا رها می‌کنند. پس هر poll را کوتاه نگه می‌داریم (۴ ثانیه) تا اگر
+// پاسخی نرسید سریع با since قبلی روی درخواست تازه دوباره گرفته شود.
+const POLL_HOLD_MAX_MS = 4000;
+const POLL_HOLD_MIN_MS = 1000;
+const POLL_EXTRA_TIMEOUT_MS = 2500; // اگر پاسخ poll دیرتر از این آمد، اتصال مشکوک است
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
