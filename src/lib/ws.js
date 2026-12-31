@@ -3,6 +3,10 @@
 // مسیر اتصال:  wss://<host>/ws/<ROOM_ID>
 // پروتکل: JSON متنی + پینگ متنی ("ping" → "pong") — عیناً همان
 // قراردادی که کلاینت اصلی WebCinema انتظار دارد.
+//
+// منطق اتاق در تابع handleRoomConnection پیاده شده و به نوع سوکت
+// وابسته نیست؛ هم WebSocket واقعی و هم سوکت مجازیِ HTTP long-poll
+// (src/lib/poll.js) از همین یک مسیر استفاده می‌کنند.
 // ============================================================
 
 import { WebSocketServer, WebSocket } from "ws";
@@ -44,140 +48,147 @@ export function attachWebSocket(httpServer) {
   }, 15_000);
   guard.unref?.();
 
-  wss.on("connection", (ws, roomId) => {
-    /** @type {{room: any, member: any} | null} */
-    let ctx = null;
-    console.log(`[ws] open room=${roomId} at=${new Date().toISOString()}`);
+  wss.on("connection", (ws, roomId) => handleRoomConnection(roomId, ws));
+  return wss;
+}
 
-    const send = (obj) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
-    const sendError = (code, message) => send({ t: "error", code, message });
+/**
+ * یک «سوکت» (WebSocket واقعی یا سوکت مجازی HTTP) را به اتاق متصل می‌کند.
+ * قرارداد سوکت: on("message", (raw, isBinary))، on("close")، on("error")،
+ * send(text)، close(code, reason)، terminate()، readyState (۱ = OPEN).
+ * @param {string} roomId کد ۶ کاراکتری اتاق (بزرگ)
+ * @param {any} ws
+ */
+export function handleRoomConnection(roomId, ws) {
+  /** @type {{room: any, member: any} | null} */
+  let ctx = null;
 
-    ws.on("message", (raw, isBinary) => {
-      if (isBinary) { sendError("bad_message", "پیام باید متنی باشد."); return; }
-      let text = "";
-      try { text = raw.toString("utf8"); } catch { return; }
-      if (text === "ping") {
-        if (ctx) roomManager.touch(ctx.room, ctx.member);
-        ws.send("pong");
-        return;
-      }
-      let msg;
-      try { msg = JSON.parse(text); } catch { sendError("bad_message", "پیام JSON نامعتبر است."); return; }
-      if (!msg || typeof msg !== "object" || typeof msg.t !== "string") {
-        sendError("bad_message", "ساختار پیام نامعتبر است.");
-        return;
-      }
-      if (!ctx) hello(msg);
-      else command(msg);
-    });
+  const send = (obj) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
+  const sendError = (code, message) => send({ t: "error", code, message });
 
-    ws.on("close", (code, reason) => {
-      console.log(`[ws] close room=${roomId} uid=${ctx ? ctx.member.uid.slice(0, 4) : "none"} code=${code} reason=${String(reason || "").slice(0, 40)}`);
-      if (ctx) {
-        const { room, member } = ctx;
-        ctx = null;
-        if (roomManager.markOffline(room, member)) broadcastRoster(room, member.uid, ws);
-      }
-    });
-    ws.on("error", (error) => { console.log(`[ws] error room=${roomId} ${String(error && error.message || error).slice(0, 80)}`); try { ws.terminate(); } catch {} });
-
-    // ---------- گام اول: create یا join ----------
-    function hello(msg) {
-      try {
-        let room;
-        if (msg.t === "create") {
-          room = roomManager.create({ id: roomId, uid: msg.uid, token: msg.token, name: msg.name, videoUrl: msg.videoUrl });
-        } else if (msg.t === "join") {
-          room = roomManager.join({ id: roomId, uid: msg.uid, token: msg.token, name: msg.name });
-        } else {
-          sendError("bad_hello", "ابتدا باید create یا join ارسال شود.");
-          return;
-        }
-        ctx = roomManager.bind(room, msg.uid, ws);
-        broadcastRoster(room, msg.uid, ws); // بقیه از ورود عضو جدید باخبر شوند
-        send({ t: "joined", room: roomManager.snapshot(room), messages: room.messages.slice(-cfg.maxChatHistory) });
-      } catch (error) {
-        handleError(error, sendError, ws);
-      }
+  ws.on("message", (raw, isBinary) => {
+    if (isBinary) { sendError("bad_message", "پیام باید متنی باشد."); return; }
+    let text = "";
+    try { text = raw.toString("utf8"); } catch { return; }
+    if (text === "ping") {
+      if (ctx) roomManager.touch(ctx.room, ctx.member);
+      if (ws.readyState === WebSocket.OPEN) ws.send("pong");
+      return;
     }
-
-    // ---------- گام دوم: فرمان‌های داخل اتاق ----------
-    function command(msg) {
-      try {
-        const { room, member } = ctx;
-        console.log(`[ws] cmd room=${roomId} uid=${member.uid.slice(0, 4)} t=${msg.t} state=${room.state}`);
-        const rosterChanged = roomManager.touch(room, member);
-        switch (msg.t) {
-          case "ready":
-            roomManager.setReady(room, member, msg.ready);
-            broadcastRoster(room, member.uid);
-            break;
-          case "start":
-            roomManager.start(room, member);
-            broadcastRoster(room, member.uid);
-            break;
-          case "setVideo":
-            roomManager.setVideo(room, member, msg.url);
-            broadcastRoster(room, member.uid);
-            break;
-          case "playback": {
-            const rev = roomManager.playback(room, member, msg);
-            // وضعیت پخش به «همه» (حتی خود فرستنده) می‌رسد؛ کلاینت خودش
-            // اکوی خودش را تشخیص می‌دهد و دوباره اعمال نمی‌کند.
-            broadcast(room, { t: "state", room: roomManager.snapshot(room), kind: "playback", by: member.uid, rev });
-            send({ t: "playbackAck", rev });
-            break;
-          }
-          case "chat": {
-            const message = roomManager.chat(room, member, msg.text);
-            broadcast(room, { t: "chat", msg: message });
-            break;
-          }
-          case "leave": {
-            ctx = null;
-            roomManager.leave(room, member);
-            broadcastRoster(room, member.uid, ws);
-            try { ws.close(1000); } catch {}
-            break;
-          }
-          case "close": {
-            if (room.owner !== member.uid) throw new RoomError("forbidden", "فقط میزبان می‌تواند اتاق را ببندد.");
-            ctx = null;
-            roomManager.close(room, member);
-            // به همه «جز خود میزبان» اطلاع می‌دهیم (کلاینتِ میزبان خودش رفته خانه)
-            broadcast(room, { t: "closed" }, ws);
-            for (const m of room.members.values()) {
-              if (m.socket && m.socket !== ws) { try { m.socket.close(1000); } catch {} }
-            }
-            try { ws.close(1000); } catch {}
-            break;
-          }
-          default:
-            sendError("bad_command", "دستور ناشناخته.");
-        }
-        if (rosterChanged) broadcastRoster(room, member.uid, ws);
-      } catch (error) {
-        handleError(error, sendError, ws);
-      }
+    let msg;
+    try { msg = JSON.parse(text); } catch { sendError("bad_message", "پیام JSON نامعتبر است."); return; }
+    if (!msg || typeof msg !== "object" || typeof msg.t !== "string") {
+      sendError("bad_message", "ساختار پیام نامعتبر است.");
+      return;
     }
+    if (!ctx) hello(msg);
+    else command(msg);
   });
 
-  // ---------- ابزارهای پخش پیام ----------
-  function broadcast(room, payload, exceptSocket) {
-    for (const member of room.members.values()) {
-      const socket = member.socket;
-      if (!socket || socket === exceptSocket || socket.readyState !== WebSocket.OPEN) continue;
-      socket.send(JSON.stringify(payload));
+  ws.on("close", () => {
+    if (ctx) {
+      const { room, member } = ctx;
+      ctx = null;
+      if (roomManager.markOffline(room, member)) broadcastRoster(room, member.uid, ws);
+    }
+  });
+  ws.on("error", () => { try { ws.terminate(); } catch {} });
+
+  // ---------- گام اول: create یا join ----------
+  function hello(msg) {
+    try {
+      let room;
+      if (msg.t === "create") {
+        room = roomManager.create({ id: roomId, uid: msg.uid, token: msg.token, name: msg.name, videoUrl: msg.videoUrl });
+      } else if (msg.t === "join") {
+        room = roomManager.join({ id: roomId, uid: msg.uid, token: msg.token, name: msg.name });
+      } else {
+        sendError("bad_hello", "ابتدا باید create یا join ارسال شود.");
+        return;
+      }
+      ctx = roomManager.bind(room, msg.uid, ws);
+      broadcastRoster(room, msg.uid, ws); // بقیه از ورود عضو جدید باخبر شوند
+      send({ t: "joined", room: roomManager.snapshot(room), messages: room.messages.slice(-cfg.maxChatHistory) });
+    } catch (error) {
+      handleError(error, sendError, ws);
     }
   }
 
-  function broadcastRoster(room, byUid, exceptSocket) {
-    broadcast(
-      room,
-      { t: "state", room: roomManager.snapshot(room), kind: "roster", by: byUid, rev: room.playbackRev },
-      exceptSocket
-    );
+  // ---------- گام دوم: فرمان‌های داخل اتاق ----------
+  function command(msg) {
+    try {
+      const { room, member } = ctx;
+      const rosterChanged = roomManager.touch(room, member);
+      switch (msg.t) {
+        case "ready":
+          roomManager.setReady(room, member, msg.ready);
+          broadcastRoster(room, member.uid);
+          break;
+        case "start":
+          roomManager.start(room, member);
+          broadcastRoster(room, member.uid);
+          break;
+        case "setVideo":
+          roomManager.setVideo(room, member, msg.url);
+          broadcastRoster(room, member.uid);
+          break;
+        case "playback": {
+          const rev = roomManager.playback(room, member, msg);
+          // وضعیت پخش به «همه» (حتی خود فرستنده) می‌رسد؛ کلاینت خودش
+          // اکوی خودش را تشخیص می‌دهد و دوباره اعمال نمی‌کند.
+          broadcast(room, { t: "state", room: roomManager.snapshot(room), kind: "playback", by: member.uid, rev });
+          send({ t: "playbackAck", rev });
+          break;
+        }
+        case "chat": {
+          const message = roomManager.chat(room, member, msg.text);
+          broadcast(room, { t: "chat", msg: message });
+          break;
+        }
+        case "leave": {
+          ctx = null;
+          roomManager.leave(room, member);
+          broadcastRoster(room, member.uid, ws);
+          try { ws.close(1000); } catch {}
+          break;
+        }
+        case "close": {
+          if (room.owner !== member.uid) throw new RoomError("forbidden", "فقط میزبان می‌تواند اتاق را ببندد.");
+          ctx = null;
+          roomManager.close(room, member);
+          // به همه «جز خود میزبان» اطلاع می‌دهیم (کلاینتِ میزبان خودش رفته خانه)
+          broadcast(room, { t: "closed" }, ws);
+          for (const m of room.members.values()) {
+            if (m.socket && m.socket !== ws) { try { m.socket.close(1000); } catch {} }
+          }
+          try { ws.close(1000); } catch {}
+          break;
+        }
+        default:
+          sendError("bad_command", "دستور ناشناخته.");
+      }
+      if (rosterChanged) broadcastRoster(room, member.uid, ws);
+    } catch (error) {
+      handleError(error, sendError, ws);
+    }
   }
+}
+
+// ---------- ابزارهای پخش پیام ----------
+function broadcast(room, payload, exceptSocket) {
+  for (const member of room.members.values()) {
+    const socket = member.socket;
+    if (!socket || socket === exceptSocket || socket.readyState !== WebSocket.OPEN) continue;
+    socket.send(JSON.stringify(payload));
+  }
+}
+
+function broadcastRoster(room, byUid, exceptSocket) {
+  broadcast(
+    room,
+    { t: "state", room: roomManager.snapshot(room), kind: "roster", by: byUid, rev: room.playbackRev },
+    exceptSocket
+  );
 }
 
 function handleError(error, sendError, ws) {
