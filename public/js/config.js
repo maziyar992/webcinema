@@ -13,18 +13,24 @@ function normalizeBase(raw) {
   return String(raw || "").trim().replace(/\/+$/, "");
 }
 
+// توجه: در ماژول‌های ES در سطح بالا `this` تعریف نشده است؛ پس مقدارها را
+// بیرون از آبجکت و بدون this حساب می‌کنیم (وگرنه کل ماژول خطا می‌دهد).
+const DEFAULT_SERVER = "https://webcinema-bkcf.onrender.com";
+const SERVER_OVERRIDE = normalizeBase(params.get("server")) || DEFAULT_SERVER;
+const TRANSPORT = (params.get("transport") || "poll").toLowerCase() === "ws" ? "ws" : "poll";
+
 export const CLIENT_CONFIG = {
   // آدرس بک‌اند هنگام جدا بودن سایت از سرور؛ خالی یعنی همان مبدا.
   // سایت اصلی روی GitHub Pages استاتیک است؛ هماهنگی اتاق‌ها روی این سرور
   // (Render، فرانکفورت) انجام می‌شود. از خود Render هم همین آدرس درست است.
-  DEFAULT_SERVER: "https://webcinema-bkcf.onrender.com",
+  DEFAULT_SERVER,
+
+  // آدرس فعال سرور (از ?server=... یا DEFAULT_SERVER)
+  serverOverride: SERVER_OVERRIDE,
 
   // نوع انتقال: "poll" = HTTP long-poll (پیش‌فرض و پایدار در ایران)،
   // "ws" = WebSocket کلاسیک. با ?transport=ws قابل تغییر است.
-  transport: (params.get("transport") || "poll").toLowerCase() === "ws" ? "ws" : "poll",
-
-  // اگر تنظیم شده باشد، همه اتصال‌ها به این آدرس می‌رود (توسعه/دیباگ)
-  serverOverride: normalizeBase(params.get("server")) || this.DEFAULT_SERVER,
+  transport: TRANSPORT,
 
   get wsBase() {
     if (this.serverOverride) return this.serverOverride.replace(/^http/i, "ws");
