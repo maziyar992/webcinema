@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { serverConfig as cfg } from "./config.js";
 import { attachWebSocket } from "./lib/ws.js";
+import { attachPollTransport, pollStats } from "./lib/poll.js";
 import { roomManager } from "./lib/rooms.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,10 +27,15 @@ app.get(["/health", "/api/health"], (_req, res) => {
     ok: true,
     service: "webcinema",
     rooms: roomManager.rooms.size,
+    pollSessions: pollStats().active,
     uptimeSeconds: Math.round(process.uptime()),
     time: new Date().toISOString(),
   });
 });
+
+// ---------- هماهنگی اتاق‌ها روی HTTP long-poll (مسیر جایگزین WebSocket) ----------
+// باید قبل از فایل‌های استاتیک و هندلر ۴۰۴ ثبت شود.
+attachPollTransport(app);
 
 // ---------- فایل‌های استاتیک سایت ----------
 app.use(
@@ -37,8 +43,9 @@ app.use(
     index: "index.html",
     maxAge: "1h",
     setHeaders(res, filePath) {
-      // HTML همیشه تازه سرو شود تا انتشار نسخه جدید بی‌درنگ دیده شود.
-      if (filePath.endsWith(".html")) res.setHeader("Cache-Control", "no-cache");
+      // HTML/JS/CSS همیشه تازه سرو شوند تا انتشار نسخه جدید بی‌درنگ دیده شود
+      // (کلاینت‌های قدیمی با کش‌شدهٔ لایهٔ WebSocket گیر نکنند).
+      if (/\.(html|js|mjs|css)$/i.test(filePath)) res.setHeader("Cache-Control", "no-cache");
     },
   })
 );
